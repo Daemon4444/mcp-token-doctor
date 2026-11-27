@@ -1,0 +1,172 @@
+"""Command-line entry point for ``mcp-token-doctor``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from mcp_token_doctor import __version__
+from mcp_token_doctor.analyzer import analyze_audit
+from mcp_token_doctor.client import inspect_server
+from mcp_token_doctor.demo import build_demo_entries
+from mcp_token_doctor.discovery import discover_configs, load_schema_snapshot
+from mcp_token_doctor.models import ServerConfig, ToolDefinition
+from mcp_token_doctor.reporter import (
+    render_json,
+    render_markdown,
+    render_terminal,
+    should_use_color,
+)
+from mcp_token_doctor.tokenizer import TokenCounter
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mcp-token-doctor",
+        description=(
+            "Diagnose MCP server context token bloat, schema issues, startup latency, "
+            "and hardcoded config secrets."
+        ),
+    )
+    parser.add_argument(
+        "-c",
+        "--config",
+        action="append",
+        type=Path,
+        help="Path to an MCP config JSON file (repeatable). Defaults to auto-discovery.",
+    )
+    parser.add_argument(
+        "--schema-file",
+        type=Path,
+        help="Analyze an offline JSON snapshot of MCP tool definitions without spawning servers.",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run against a built-in realistic multi-server dataset to preview the report.",
+    )
+    parser.add_argument(
+        "--static-only",
+        action="store_true",
+        help="Audit config files for secrets and insecure URLs without starting MCP servers.",
+    )
+    parser.add_argument(
+        "--context-window",
+        type=int,
+        default=200_000,
+        help="Target LLM context window size in tokens (default: 200000).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        help="Per-server inspection timeout in seconds (default: 10.0).",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=8,
+        help="Number of heaviest tools to display (default: 8).",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("terminal", "markdown", "json"),
+        default="terminal",
+        help="Output format (default: terminal).",
+    )
+    parser.add_argument(
+        "--fail-over",
+        type=int,
+        default=None,
+        help="Exit with code 2 if total MCP tool token overhead exceeds this threshold (for CI).",
+    )
+    parser.add_argument(
+        "--fail-on-critical",
+        action="store_true",
+        help="Exit with code 2 if any critical finding is detected (for CI).",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable ANSI colors in terminal output.",
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.context_window <= 0:
+        parser.error("--context-window must be a positive integer")
+    if args.timeout <= 0:
+        parser.error("--timeout must be a positive number")
+
+    entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]] = []
+
+    if args.demo:
+        entries = build_demo_entries()
+    elif args.schema_file is not None:
+        try:
+            snapshots = load_schema_snapshot(args.schema_file.expanduser())
+        except Exception as exc:
+            print(f"Error loading schema file {args.schema_file}: {exc}", file=sys.stderr)
+            return 1
+        entries = [(cfg, tools, None, None, False) for cfg, tools in snapshots]
+    else:
+        servers, parse_warnings = discover_configs(args.config)
+        for warning in parse_warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+        if not servers:
+            print(
+                "No MCP servers found in standard client configs. "
+                "Pass --config <path>, --schema-file <path>, or try --demo.",
+                file=sys.stderr,
+            )
+            return 1
+
+        if args.static_only:
+            entries = [(cfg, [], None, None, True) for cfg in servers]
+        else:
+
+            def _run_one(cfg: ServerConfig):
+                res = inspect_server(cfg, timeout_seconds=args.timeout)
+                return (cfg, res.tools, res.latency_ms, res.error, False)
+
+            max_workers = min(8, max(1, len(servers)))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                entries = list(pool.map(_run_one, servers))
+
+    report = analyze_audit(
+        entries,
+        counter=TokenCounter(),
+        context_window=args.context_window,
+    )
+
+    if args.format == "json":
+        print(render_json(report))
+    elif args.format == "markdown":
+        print(render_markdown(report, top_n=args.top))
+    else:
+        print(
+            render_terminal(report, top_n=args.top, color=should_use_color(no_color=args.no_color))
+        )
+
+    if args.fail_over is not None and report.total_tokens > args.fail_over:
+        return 2
+    if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

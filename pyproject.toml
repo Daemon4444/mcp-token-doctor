@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-token-doctor"
+version = "0.1.0"
+description = "Diagnose MCP server context token bloat, schema issues, startup latency, and config secret leaks from your terminal or CI."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+  { name = "Daemon4444", email = "172460322+Daemon4444@users.noreply.github.com" },
+]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "llm",
+  "ai-agents",
+  "tokens",
+  "context-window",
+  "claude",
+  "cursor",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+tiktoken = ["tiktoken>=0.7.0"]
+dev = ["pytest>=8.0.0", "ruff>=0.8.0"]
+
+[project.scripts]
+mcp-token-doctor = "mcp_token_doctor.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Daemon4444/mcp-token-doctor"
+Repository = "https://github.com/Daemon4444/mcp-token-doctor"
+Issues = "https://github.com/Daemon4444/mcp-token-doctor/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_token_doctor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

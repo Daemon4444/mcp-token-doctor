@@ -1,0 +1,353 @@
+"""Minimal zero-dependency MCP JSON-RPC 2.0 client for ``tools/list`` inspection."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import select
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from mcp_token_doctor.models import ServerConfig, ToolDefinition
+
+_PROTOCOL_VERSION = "2024-11-05"
+
+
+@dataclass(frozen=True)
+class InspectionResult:
+    """Outcome of querying a live MCP server for its tool list."""
+
+    tools: list[ToolDefinition]
+    latency_ms: float | None
+    error: str | None = None
+
+
+def inspect_server(config: ServerConfig, *, timeout_seconds: float = 10.0) -> InspectionResult:
+    """Connect to an MCP server and fetch its advertised ``tools/list``."""
+    if config.disabled:
+        return InspectionResult(tools=[], latency_ms=None, error=None)
+    if config.transport == "stdio":
+        return _inspect_stdio(config, timeout_seconds=timeout_seconds)
+    if config.transport == "http":
+        return _inspect_http(config, timeout_seconds=timeout_seconds)
+    return InspectionResult(
+        tools=[], latency_ms=None, error=f"Unsupported transport: {config.transport}"
+    )
+
+
+def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> InspectionResult:
+    if not config.command:
+        return InspectionResult(
+            tools=[], latency_ms=None, error="Missing 'command' for stdio MCP server"
+        )
+
+    env = os.environ.copy()
+    env.update(config.env)
+    started = time.perf_counter()
+
+    try:
+        proc = subprocess.Popen(
+            [config.command, *config.args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    except OSError as exc:
+        return InspectionResult(tools=[], latency_ms=None, error=f"Failed to start process: {exc}")
+
+    try:
+        deadline = time.monotonic() + timeout_seconds
+        init_req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "mcp-token-doctor", "version": "0.1.0"},
+            },
+        }
+        _write_stdio_json(proc, init_req)
+        init_resp = _read_stdio_response(proc, expected_id=1, deadline=deadline)
+        if "error" in init_resp:
+            return InspectionResult(
+                tools=[],
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=f"Initialize failed: {init_resp['error']}",
+            )
+
+        _write_stdio_json(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        tools: list[ToolDefinition] = []
+        cursor: str | None = None
+        req_id = 2
+        while True:
+            params: dict[str, Any] = {}
+            if cursor is not None:
+                params["cursor"] = cursor
+            _write_stdio_json(
+                proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params}
+            )
+            list_resp = _read_stdio_response(proc, expected_id=req_id, deadline=deadline)
+            if "error" in list_resp:
+                return InspectionResult(
+                    tools=[],
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=f"tools/list failed: {list_resp['error']}",
+                )
+            result = list_resp.get("result") or {}
+            tools.extend(_extract_tools(result))
+            next_cursor = result.get("nextCursor")
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+            req_id += 1
+
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        return InspectionResult(tools=tools, latency_ms=latency_ms)
+    except TimeoutError:
+        return InspectionResult(
+            tools=[],
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=f"Timed out after {timeout_seconds:.1f}s waiting for MCP response",
+        )
+    except Exception as exc:
+        stderr_hint = ""
+        if proc.poll() is not None and proc.stderr is not None:
+            raw_err = proc.stderr.read().decode("utf-8", errors="replace").strip()
+            if raw_err:
+                stderr_hint = f" (stderr: {raw_err.splitlines()[-1][:140]})"
+        return InspectionResult(
+            tools=[],
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=f"{exc}{stderr_hint}",
+        )
+    finally:
+        _terminate_process(proc)
+
+
+def _write_stdio_json(proc: subprocess.Popen[bytes], payload: dict[str, Any]) -> None:
+    if proc.stdin is None:
+        raise RuntimeError("Process stdin is unavailable")
+    encoded = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+    proc.stdin.write(encoded)
+    proc.stdin.flush()
+
+
+def _read_stdio_response(
+    proc: subprocess.Popen[bytes], *, expected_id: int, deadline: float
+) -> dict[str, Any]:
+    """Read JSON-RPC messages (newline-delimited or Content-Length framed) until ``expected_id``."""
+    if proc.stdout is None:
+        raise RuntimeError("Process stdout is unavailable")
+
+    fd = proc.stdout.fileno()
+    buf = bytearray()
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out reading MCP server stdout")
+
+        ready, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+        if not ready:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Server exited early with code {proc.returncode}")
+            continue
+
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            raise RuntimeError("Server closed stdout before responding")
+        buf.extend(chunk)
+
+        for message in _drain_messages(buf):
+            if message.get("id") == expected_id:
+                return message
+
+
+def _drain_messages(buf: bytearray) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    while buf:
+        # Handle LSP-style Content-Length framing if emitted by a server.
+        lower_prefix = bytes(buf[:32]).lower()
+        if lower_prefix.startswith(b"content-length:"):
+            header_end = buf.find(b"\r\n\r\n")
+            sep_len = 4
+            if header_end == -1:
+                header_end = buf.find(b"\n\n")
+                sep_len = 2
+            if header_end == -1:
+                break
+            header_text = buf[:header_end].decode("ascii", errors="ignore")
+            content_length = None
+            for line in header_text.splitlines():
+                if line.lower().startswith("content-length:"):
+                    content_length = int(line.split(":", 1)[1].strip())
+                    break
+            if content_length is None:
+                del buf[: header_end + sep_len]
+                continue
+            body_start = header_end + sep_len
+            body_end = body_start + content_length
+            if len(buf) < body_end:
+                break
+            body = bytes(buf[body_start:body_end])
+            del buf[:body_end]
+            parsed = _safe_json_object(body)
+            if parsed is not None:
+                messages.append(parsed)
+            continue
+
+        newline_idx = buf.find(b"\n")
+        if newline_idx == -1:
+            break
+        line_bytes = bytes(buf[:newline_idx]).strip()
+        del buf[: newline_idx + 1]
+        if not line_bytes:
+            continue
+        parsed = _safe_json_object(line_bytes)
+        if parsed is not None:
+            messages.append(parsed)
+    return messages
+
+
+def _safe_json_object(raw: bytes) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1.5)
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> InspectionResult:
+    if not config.url:
+        return InspectionResult(
+            tools=[], latency_ms=None, error="Missing 'url' for HTTP MCP server"
+        )
+
+    started = time.perf_counter()
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        **config.headers,
+    }
+    try:
+        session_id, init_resp = _post_jsonrpc(
+            config.url,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": _PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "mcp-token-doctor", "version": "0.1.0"},
+                },
+            },
+            headers=headers,
+            timeout_seconds=timeout_seconds,
+        )
+        if "error" in init_resp:
+            return InspectionResult(
+                tools=[],
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=f"Initialize failed: {init_resp['error']}",
+            )
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+
+        _, list_resp = _post_jsonrpc(
+            config.url,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers=headers,
+            timeout_seconds=timeout_seconds,
+        )
+        if "error" in list_resp:
+            return InspectionResult(
+                tools=[],
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=f"tools/list failed: {list_resp['error']}",
+            )
+        tools = _extract_tools(list_resp.get("result") or {})
+        return InspectionResult(tools=tools, latency_ms=(time.perf_counter() - started) * 1000.0)
+    except urllib.error.HTTPError as exc:
+        return InspectionResult(
+            tools=[],
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=f"HTTP {exc.code}: {exc.reason}",
+        )
+    except Exception as exc:
+        return InspectionResult(
+            tools=[],
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=str(exc),
+        )
+
+
+def _post_jsonrpc(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str],
+    timeout_seconds: float,
+) -> tuple[str | None, dict[str, Any]]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        session_id = resp.headers.get("Mcp-Session-Id")
+        raw = resp.read().decode("utf-8", errors="replace")
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" in content_type:
+            for line in raw.splitlines():
+                if line.startswith("data:"):
+                    candidate = line[5:].strip()
+                    if candidate:
+                        parsed = json.loads(candidate)
+                        if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+                            return session_id, parsed
+            raise ValueError("No JSON-RPC response found in SSE stream")
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("Expected JSON-RPC object response")
+        return session_id, parsed
+
+
+def _extract_tools(result: dict[str, Any]) -> list[ToolDefinition]:
+    items = result.get("tools")
+    if not isinstance(items, list):
+        return []
+    tools: list[ToolDefinition] = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        schema = item.get("inputSchema") or item.get("input_schema") or {}
+        if not isinstance(schema, dict):
+            schema = {}
+        tools.append(
+            ToolDefinition(
+                name=str(item["name"]),
+                description=str(item.get("description") or ""),
+                input_schema=schema,
+            )
+        )
+    return tools
