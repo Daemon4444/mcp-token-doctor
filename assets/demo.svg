@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="540" viewBox="0 0 840 540" role="img" aria-label="mcp-token-doctor terminal output demo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <rect x="16" y="14" width="808" height="512" rx="14" fill="url(#bg)" stroke="#1e293b" stroke-width="1.5" filter="url(#shadow)"/>
+
+  <!-- Window Title Bar -->
+  <path d="M16 28 Q16 14 30 14 L810 14 Q824 14 824 28 L824 48 L16 48 Z" fill="#162033"/>
+  <circle cx="38" cy="31" r="6" fill="#ff5f56"/>
+  <circle cx="58" cy="31" r="6" fill="#ffbd2e"/>
+  <circle cx="78" cy="31" r="6" fill="#27c93f"/>
+  <text x="420" y="35" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">mcp-token-doctor — zsh</text>
+
+  <!-- Terminal Content -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">
+    <text x="36" y="74" fill="#64748b">$</text>
+    <text x="52" y="74" fill="#e2e8f0">uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --demo</text>
+
+    <text x="36" y="106" fill="#38bdf8" font-weight="700">mcp-token-doctor</text>
+    <text x="172" y="106" fill="#64748b">·</text>
+    <rect x="188" y="91" width="74" height="20" rx="5" fill="#422006" stroke="#eab308" stroke-width="1"/>
+    <text x="225" y="105" text-anchor="middle" fill="#facc15" font-weight="700" font-size="11.5">GRADE C</text>
+
+    <line x1="36" y1="120" x2="804" y2="120" stroke="#1e293b" stroke-width="1"/>
+
+    <text x="36" y="142" fill="#94a3b8">Context Overhead :</text>
+    <text x="182" y="142" fill="#f8fafc" font-weight="700">8,310 tokens</text>
+    <text x="282" y="142" fill="#4ade80">(4.15%</text>
+    <text x="334" y="142" fill="#94a3b8">of 200,000 window)</text>
+
+    <text x="36" y="162" fill="#94a3b8">Window Usage     :</text>
+    <text x="182" y="162" fill="#64748b">[</text>
+    <text x="190" y="162" fill="#4ade80">##</text>
+    <text x="206" y="162" fill="#334155">--------------------------</text>
+    <text x="410" y="162" fill="#64748b">]</text>
+    <text x="430" y="162" fill="#cbd5e1">Active Tools: 27</text>
+
+    <!-- Servers Table -->
+    <text x="36" y="196" fill="#f8fafc" font-weight="700">SERVERS</text>
+    <text x="36" y="216" fill="#64748b">SERVER                 STATUS    TOOLS    TOKENS   WINDOW   LATENCY  GRADE</text>
+    <line x1="36" y1="224" x2="804" y2="224" stroke="#1e293b" stroke-width="1"/>
+
+    <text x="36" y="244" fill="#e2e8f0">github                 ok           22     7,571    3.79%    3850ms</text>
+    <text x="585" y="244" fill="#f87171" font-weight="700">D</text>
+
+    <text x="36" y="264" fill="#e2e8f0">playwright             ok            3       576    0.29%    1920ms</text>
+    <text x="585" y="264" fill="#4ade80" font-weight="700">B</text>
+
+    <text x="36" y="284" fill="#e2e8f0">internal-docs          ok            2       163    0.08%     240ms</text>
+    <text x="585" y="284" fill="#4ade80" font-weight="700">A</text>
+
+    <!-- Top Token Hogs -->
+    <text x="36" y="318" fill="#f8fafc" font-weight="700">TOP TOKEN HOGS</text>
+    <text x="52" y="338" fill="#cbd5e1">playwright:browser_run_workflow</text>
+    <rect x="330" y="328" width="160" height="10" rx="3" fill="#38bdf8"/>
+    <text x="504" y="338" fill="#e2e8f0">433 tok</text>
+
+    <text x="52" y="358" fill="#cbd5e1">github:github_create_pull_request</text>
+    <rect x="330" y="348" width="129" height="10" rx="3" fill="#38bdf8"/>
+    <text x="504" y="358" fill="#e2e8f0">349 tok</text>
+
+    <text x="52" y="378" fill="#cbd5e1">github:github_update_pull_request</text>
+    <rect x="330" y="368" width="129" height="10" rx="3" fill="#38bdf8"/>
+    <text x="504" y="378" fill="#e2e8f0">349 tok</text>
+
+    <!-- Diagnostics -->
+    <text x="36" y="410" fill="#f8fafc" font-weight="700">DIAGNOSTICS</text>
+    <text x="136" y="410" fill="#94a3b8">(</text>
+    <text x="144" y="410" fill="#f87171">2 critical</text>
+    <text x="220" y="410" fill="#94a3b8">,</text>
+    <text x="230" y="410" fill="#facc15">5 warning</text>
+    <text x="300" y="410" fill="#94a3b8">, 1 info)</text>
+
+    <text x="52" y="432" fill="#f87171" font-weight="700">[CRITICAL]</text>
+    <text x="136" y="432" fill="#e2e8f0">HARDCODED_SECRET (github) — GITHUB_PERSONAL_ACCESS_TOKEN in ~/.cursor/mcp.json</text>
+
+    <text x="52" y="452" fill="#f87171" font-weight="700">[CRITICAL]</text>
+    <text x="136" y="452" fill="#e2e8f0">INSECURE_HTTP_URL (internal-docs) — plaintext http://mcp.internal.example.com/sse</text>
+
+    <text x="52" y="472" fill="#facc15" font-weight="700">[WARNING ]</text>
+    <text x="136" y="472" fill="#e2e8f0">DUPLICATE_TOOL_NAME (playwright, internal-docs/search_docs) · TOO_MANY_TOOLS (22)</text>
+
+    <!-- Quick Win -->
+    <rect x="36" y="488" width="768" height="24" rx="5" fill="#052e16" stroke="#166534" stroke-width="1"/>
+    <text x="48" y="504" fill="#4ade80" font-weight="700">QUICK WIN:</text>
+    <text x="134" y="504" fill="#bbf7d0">Disabling or scoping [github, playwright] when idle reclaims 8,147 tokens/turn (4.1%).</text>
+  </g>
+</svg>

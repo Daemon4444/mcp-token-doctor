@@ -8,6 +8,10 @@
 
 [English](README.md) · [简体中文](README_zh.md)
 
+<p align="center">
+  <img src="assets/demo.svg" alt="mcp-token-doctor terminal output demo" width="840" />
+</p>
+
 ---
 
 ## Why?
@@ -44,63 +48,6 @@ Or install locally:
 pip install git+https://github.com/Daemon4444/mcp-token-doctor
 # Optional: exact OpenAI/Anthropic BPE counts via tiktoken
 pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-token-doctor"
-```
-
----
-
-## Sample Output
-
-```text
-mcp-token-doctor  ·  GRADE C
-========================================================================
-Context Overhead : 8,310 tokens (4.15% of 200,000 window)
-Window Usage     : [#---------------------------]  Active Tools: 27
-Tokenizer        : heuristic-bpe
-
-SERVERS
-SERVER                 STATUS    TOOLS    TOKENS   WINDOW   LATENCY  GRADE
-------------------------------------------------------------------------
-github                 ok           22     7,571    3.79%    3850ms      D
-playwright             ok            3       576    0.29%    1920ms      B
-internal-docs          ok            2       163    0.08%     240ms      A
-
-TOP 8 TOKEN HOGS
-  playwright:browser_run_workflow    ####################    433 tok
-  github:github_create_pull_reque... ################        349 tok
-  github:github_update_pull_reque... ################        349 tok
-  github:github_get_pull_request_... ################        348 tok
-  github:github_create_or_update_... ################        347 tok
-  github:github_get_pull_request_... ################        347 tok
-  github:github_search_repositories  ################        345 tok
-  github:github_add_issue_comment    ################        345 tok
-
-DIAGNOSTICS  (2 critical, 5 warning, 1 info)
-  [CRITICAL] HARDCODED_SECRET (github)
-             Possible hardcoded secret in env 'GITHUB_PERSONAL_ACCESS_TOKEN' (GitHub personal access token) inside ~/.cursor/mcp.json.
-             -> Reference an environment variable instead of storing raw credentials in MCP JSON.
-  [CRITICAL] INSECURE_HTTP_URL (internal-docs)
-             Remote MCP endpoint uses plaintext HTTP: http://mcp.internal.example.com/sse
-             -> Switch the server URL to HTTPS to protect prompts, tool arguments, and headers.
-  [WARNING ] SLOW_STARTUP (github)
-             Initialization + tools/list took 3.85s.
-             -> Pre-install the server binary instead of running cold npx/uvx downloads.
-  [WARNING ] TOO_MANY_TOOLS (github)
-             Exposes 22 tools (7,571 tokens).
-             -> Enable only needed toolsets/scopes or disable this server when idle.
-  [WARNING ] BLOAT_DESCRIPTION (playwright/browser_run_workflow)
-             Tool description is 747 chars (recommended <= 350).
-             -> Move long usage manuals out of tool descriptions into MCP resources or docs.
-  [WARNING ] DEEP_SCHEMA_NESTING (playwright/browser_run_workflow)
-             Input JSON Schema nesting depth is 6 (recommended < 5).
-             -> Flatten nested objects or avoid deep anyOf/oneOf unions.
-  [WARNING ] DUPLICATE_TOOL_NAME (playwright, internal-docs/search_docs)
-             Tool 'search_docs' is defined by multiple servers: playwright, internal-docs.
-             -> Namespace tool names or disable overlapping servers to prevent routing ambiguity.
-  [INFO    ] MISSING_DESCRIPTION (internal-docs/search_docs)
-             Tool has an empty description, reducing LLM routing accuracy.
-             -> Add a concise 1-sentence description stating when to call this tool.
-
-QUICK WIN: Disabling or scoping [github, playwright] when idle reclaims 8,147 tokens/turn (4.1% of context).
 ```
 
 ---
