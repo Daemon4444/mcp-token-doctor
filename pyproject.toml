@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-token-doctor"
-version = "0.1.0"
-description = "Diagnose MCP server context token bloat, schema issues, startup latency, and config secret leaks from your terminal or CI."
+version = "0.2.0"
+description = "Diagnose MCP server context token bloat, tool poisoning, schema issues, startup latency, and config secret leaks from your terminal or CI."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -21,6 +21,7 @@ keywords = [
   "context-window",
   "claude",
   "cursor",
+  "security",
   "cli",
 ]
 classifiers = [

@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **一行零依赖命令，揪出悄悄吃光你上下文窗口、拖慢启动速度、甚至明文泄露 API Key 的 MCP Server。**
+> **一行零依赖命令，揪出悄悄吃光你上下文窗口、拖慢启动速度、暗藏 Tool Poisoning 提示注入、甚至明文泄露 API Key 的 MCP Server。**
 
 [English](README.md) · [简体中文](README_zh.md)
 
@@ -16,17 +16,18 @@
 
 ## 为什么做这个工具？
 
-现在在 **Claude Code**、**Cursor**、**Windsurf**、**Claude Desktop** 或 **VS Code** 里配五六个 MCP Server 已经是日常，但很少有人意识到：
+现在在 **Claude Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**VS Code**、**Gemini CLI** 或 **Codex CLI** 里配五六个 MCP Server 已经是日常，但很少有人意识到：
 
 - 每次对话还没开始，几十个膨胀的 JSON Tool Schema 就可能先吃掉 **10,000–30,000+ 输入 Token**；
 - 工具总数超过 40 个或出现同名工具冲突时，模型的工具选择准确率会明显下降；
+- 第三方 MCP Server 的工具描述里可能暗藏 Tool Poisoning（隐藏 `<IMPORTANT>` 指令或敏感路径读取诱导）；
 - 不少人随手把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 明文塞进了 `.mcp.json` / `mcp.json`。
 
-`mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / `http`）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、A–F 健康评分和安全/臃肿诊断建议**。
+`mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / `http`）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、基线 Diff、A–F 健康评分和安全/臃肿诊断建议**。
 
 - **零第三方运行时依赖**：纯 Python 3.10+ 标准库，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
-- **自动发现本机配置**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code。
-- **支持在线检测、静态体检与离线 CI 门禁**：`--static-only` 不启动任何进程即可查密钥泄露；`--schema-file` + `--fail-over` 可直接接入 GitHub Actions。
+- **自动发现本机配置**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code、Gemini CLI（`~/.gemini/settings.json`）、Codex CLI（`~/.codex/config.toml`）。
+- **在线检测、静态体检、快照导出与 PR Diff 门禁**：`--static-only` 不启动进程即可查密钥泄露；`--export-schema` + `--diff` + `--fail-on-increase` 可直接卡住 PR 中的 Token 膨胀回归。
 
 ---
 
@@ -51,6 +52,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 | 规则代码 | 级别 | 检查内容 |
 | --- | --- | --- |
+| `TOOL_POISONING_SUSPECT` | `critical` | 工具或参数描述中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、隐秘指令或敏感凭证路径读取诱导 |
 | `HARDCODED_SECRET` | `critical` | `env`、`headers` 或启动参数中疑似硬编码的 API Key / Token |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
@@ -67,11 +69,15 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 ## 在 CI 中卡住 Token 膨胀与密钥泄露
 
 ```bash
-# 仅静态扫描项目 .mcp.json，发现明文密钥返回退出码 2
+# 1. 导出当前 MCP 工具 Schema 作为基线快照
+mcp-token-doctor --export-schema mcp-baseline.json
+
+# 2. 仅静态扫描项目 .mcp.json，发现明文密钥返回退出码 2
 mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
 
-# 限制离线导出的 MCP 工具 Schema 总消耗不超过 4,000 tokens，并输出 Markdown 报告
-mcp-token-doctor --schema-file tools-snapshot.json --fail-over 4000 --format markdown
+# 3. 对比 PR 快照与基线，若 Token 增量超过 300 或出现 critical 安全项则返回退出码 2
+mcp-token-doctor --schema-file pr-tools.json --diff mcp-baseline.json \
+  --fail-on-increase 300 --fail-on-critical --format markdown
 ```
 
 ---

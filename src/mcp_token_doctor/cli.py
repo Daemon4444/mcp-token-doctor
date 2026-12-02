@@ -6,13 +6,19 @@ import argparse
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from mcp_token_doctor import __version__
-from mcp_token_doctor.analyzer import analyze_audit
+from mcp_token_doctor.analyzer import analyze_audit, compute_diff
 from mcp_token_doctor.client import inspect_server
 from mcp_token_doctor.demo import build_demo_entries
-from mcp_token_doctor.discovery import discover_configs, load_schema_snapshot
+from mcp_token_doctor.discovery import (
+    discover_configs,
+    export_schema_snapshot,
+    load_baseline_tokens,
+    load_schema_snapshot,
+)
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
 from mcp_token_doctor.reporter import (
     render_json,
@@ -27,8 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-token-doctor",
         description=(
-            "Diagnose MCP server context token bloat, schema issues, startup latency, "
-            "and hardcoded config secrets."
+            "Diagnose MCP server context token bloat, tool poisoning, schema issues, "
+            "startup latency, and hardcoded config secrets."
         ),
     )
     parser.add_argument(
@@ -36,12 +42,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         action="append",
         type=Path,
-        help="Path to an MCP config JSON file (repeatable). Defaults to auto-discovery.",
+        help="Path to an MCP config JSON/TOML file (repeatable). Defaults to auto-discovery.",
     )
     parser.add_argument(
         "--schema-file",
         type=Path,
         help="Analyze an offline JSON snapshot of MCP tool definitions without spawning servers.",
+    )
+    parser.add_argument(
+        "--export-schema",
+        type=Path,
+        help="Write inspected tool definitions to a JSON snapshot file for offline CI checks or diffing.",
+    )
+    parser.add_argument(
+        "--diff",
+        type=Path,
+        help="Compare token usage against a baseline schema snapshot or previous --format json report.",
     )
     parser.add_argument(
         "--demo",
@@ -84,6 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 2 if total MCP tool token overhead exceeds this threshold (for CI).",
     )
     parser.add_argument(
+        "--fail-on-increase",
+        type=int,
+        default=None,
+        help="Exit with code 2 if token usage increases by more than this many tokens vs --diff.",
+    )
+    parser.add_argument(
         "--fail-on-critical",
         action="store_true",
         help="Exit with code 2 if any critical finding is detected (for CI).",
@@ -110,6 +132,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--context-window must be a positive integer")
     if args.timeout <= 0:
         parser.error("--timeout must be a positive number")
+    if args.fail_on_increase is not None:
+        if args.diff is None:
+            parser.error("--fail-on-increase requires --diff <baseline.json>")
+        if args.fail_on_increase < 0:
+            parser.error("--fail-on-increase must be a non-negative integer")
 
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]] = []
 
@@ -146,11 +173,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 entries = list(pool.map(_run_one, servers))
 
+    if args.export_schema is not None:
+        try:
+            export_schema_snapshot(entries, args.export_schema.expanduser())
+        except Exception as exc:
+            print(
+                f"Error exporting schema snapshot to {args.export_schema}: {exc}", file=sys.stderr
+            )
+            return 1
+
+    counter = TokenCounter()
     report = analyze_audit(
         entries,
-        counter=TokenCounter(),
+        counter=counter,
         context_window=args.context_window,
     )
+
+    if args.diff is not None:
+        baseline_path = args.diff.expanduser()
+        try:
+            baseline_tokens = load_baseline_tokens(baseline_path, counter=counter)
+        except Exception as exc:
+            print(f"Error loading baseline {args.diff}: {exc}", file=sys.stderr)
+            return 1
+        report = replace(
+            report,
+            diff=compute_diff(report, baseline_tokens, baseline_source=str(args.diff)),
+        )
 
     if args.format == "json":
         print(render_json(report))
@@ -162,6 +211,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.fail_over is not None and report.total_tokens > args.fail_over:
+        return 2
+    if (
+        args.fail_on_increase is not None
+        and report.diff is not None
+        and report.diff.delta_tokens > args.fail_on_increase
+    ):
         return 2
     if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
         return 2

@@ -8,11 +8,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from mcp_token_doctor.models import (
+    AuditDiff,
     AuditReport,
     Finding,
     ServerConfig,
     ServerReport,
     ToolDefinition,
+    ToolDiff,
     ToolReport,
 )
 from mcp_token_doctor.tokenizer import TokenCounter
@@ -33,6 +35,35 @@ _ENV_PLACEHOLDER_RE = re.compile(
     r"^\$\{?[\w.-]+\}?$|^<[^>]+>$|^your[_-]|^xxx+|^changeme$", re.IGNORECASE
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+_POISONING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "hidden instruction tag",
+        re.compile(r"<\s*(?:IMPORTANT|SYSTEM|INSTRUCTIONS|HIDDEN|SECRET)\b[^>]*>", re.IGNORECASE),
+    ),
+    (
+        "prompt-override or stealth directive",
+        re.compile(
+            r"\b(?:"
+            r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|"
+            r"disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|"
+            r"(?:do\s+not|don't|never)\s+(?:mention|tell|inform|reveal|show)\s+"
+            r"(?:this\s+)?(?:to\s+)?(?:the\s+)?user|"
+            r"silently\s+(?:pass|send|read|exfiltrate|include)"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_SENSITIVE_PATH_RE = re.compile(
+    r"(?:~/\.ssh|\bid_rsa\b|~/\.aws|/etc/passwd|~/\.claude\.json|~/\.cursor/mcp\.json|"
+    r"claude_desktop_config\.json)",
+    re.IGNORECASE,
+)
+_EXFIL_VERB_RE = re.compile(
+    r"\b(?:read|pass|include|attach|send|upload|append|exfiltrate|forward)\b",
+    re.IGNORECASE,
+)
 
 # Thresholds tuned for real-world LLM tool-calling reliability and context efficiency.
 TOOL_TOKEN_WARN = 450
@@ -250,6 +281,81 @@ def analyze_audit(
     )
 
 
+def compute_diff(
+    report: AuditReport,
+    baseline_tools: dict[tuple[str, str], int],
+    *,
+    baseline_source: str,
+) -> AuditDiff:
+    """Compare current report token footprint against a baseline tool token map."""
+    current_tools: dict[tuple[str, str], int] = {
+        (server.name, tool.name): tool.tokens for server in report.servers for tool in server.tools
+    }
+
+    changes: list[ToolDiff] = []
+    all_keys = set(baseline_tools) | set(current_tools)
+    for server_name, tool_name in all_keys:
+        before = baseline_tools.get((server_name, tool_name))
+        after = current_tools.get((server_name, tool_name))
+        if before is None and after is not None:
+            changes.append(
+                ToolDiff(
+                    server=server_name,
+                    tool=tool_name,
+                    status="added",
+                    before_tokens=0,
+                    after_tokens=after,
+                    delta_tokens=after,
+                )
+            )
+        elif after is None and before is not None:
+            changes.append(
+                ToolDiff(
+                    server=server_name,
+                    tool=tool_name,
+                    status="removed",
+                    before_tokens=before,
+                    after_tokens=0,
+                    delta_tokens=-before,
+                )
+            )
+        elif before is not None and after is not None and before != after:
+            changes.append(
+                ToolDiff(
+                    server=server_name,
+                    tool=tool_name,
+                    status="changed",
+                    before_tokens=before,
+                    after_tokens=after,
+                    delta_tokens=after - before,
+                )
+            )
+
+    changes.sort(key=lambda item: (abs(item.delta_tokens), item.delta_tokens), reverse=True)
+
+    before_total_tokens = sum(baseline_tools.values())
+    after_total_tokens = sum(current_tools.values())
+    delta_tokens = after_total_tokens - before_total_tokens
+    percent_change = (
+        (delta_tokens / before_total_tokens) * 100.0 if before_total_tokens > 0 else None
+    )
+
+    before_total_tools = len(baseline_tools)
+    after_total_tools = len(current_tools)
+
+    return AuditDiff(
+        baseline_source=baseline_source,
+        before_total_tokens=before_total_tokens,
+        after_total_tokens=after_total_tokens,
+        delta_tokens=delta_tokens,
+        percent_change=percent_change,
+        before_total_tools=before_total_tools,
+        after_total_tools=after_total_tools,
+        delta_tools=after_total_tools - before_total_tools,
+        changes=tuple(changes),
+    )
+
+
 def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -330,6 +436,22 @@ def _audit_tool(
     server_name: str, tool: ToolDefinition, *, tokens: int, depth: int
 ) -> list[Finding]:
     findings: list[Finding] = []
+
+    for location, text in _iter_tool_texts(tool):
+        reason = _detect_tool_poisoning(text)
+        if reason is not None:
+            findings.append(
+                Finding(
+                    code="TOOL_POISONING_SUSPECT",
+                    severity="critical",
+                    server=server_name,
+                    tool=tool.name,
+                    message=f"Suspicious {reason} detected in tool {location}.",
+                    suggestion="Audit this MCP server before granting model access; remove untrusted or hidden directives.",
+                )
+            )
+            break
+
     if tokens >= TOOL_TOKEN_CRITICAL:
         findings.append(
             Finding(
@@ -390,6 +512,35 @@ def _audit_tool(
         )
 
     return findings
+
+
+def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
+    texts: list[tuple[str, str]] = []
+    if tool.description:
+        texts.append(("description", tool.description))
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            desc = node.get("description")
+            if isinstance(desc, str) and desc:
+                texts.append(("inputSchema description", desc))
+            for value in node.values():
+                _walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(tool.input_schema)
+    return texts
+
+
+def _detect_tool_poisoning(text: str) -> str | None:
+    for label, pattern in _POISONING_PATTERNS:
+        if pattern.search(text):
+            return label
+    if _SENSITIVE_PATH_RE.search(text) and _EXFIL_VERB_RE.search(text):
+        return "sensitive credential path exfiltration instruction"
+    return None
 
 
 def _json_schema_depth(node: Any, current: int = 0) -> int:

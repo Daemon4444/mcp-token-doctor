@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 Severity = Literal["critical", "warning", "info"]
 Transport = Literal["stdio", "http", "schema"]
+DiffStatus = Literal["added", "removed", "changed"]
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,58 @@ class ServerReport:
 
 
 @dataclass(frozen=True)
+class ToolDiff:
+    """Token delta for one added, removed, or modified tool vs a baseline."""
+
+    server: str
+    tool: str
+    status: DiffStatus
+    before_tokens: int
+    after_tokens: int
+    delta_tokens: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "server": self.server,
+            "tool": self.tool,
+            "status": self.status,
+            "before_tokens": self.before_tokens,
+            "after_tokens": self.after_tokens,
+            "delta_tokens": self.delta_tokens,
+        }
+
+
+@dataclass(frozen=True)
+class AuditDiff:
+    """Aggregate token and tool count diff against a baseline snapshot or report."""
+
+    baseline_source: str
+    before_total_tokens: int
+    after_total_tokens: int
+    delta_tokens: int
+    percent_change: float | None
+    before_total_tools: int
+    after_total_tools: int
+    delta_tools: int
+    changes: tuple[ToolDiff, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "baseline_source": self.baseline_source,
+            "before_total_tokens": self.before_total_tokens,
+            "after_total_tokens": self.after_total_tokens,
+            "delta_tokens": self.delta_tokens,
+            "percent_change": (
+                round(self.percent_change, 2) if self.percent_change is not None else None
+            ),
+            "before_total_tools": self.before_total_tools,
+            "after_total_tools": self.after_total_tools,
+            "delta_tools": self.delta_tools,
+            "changes": [change.to_dict() for change in self.changes],
+        }
+
+
+@dataclass(frozen=True)
 class AuditReport:
     """Complete MCP audit report across all inspected servers."""
 
@@ -133,9 +186,10 @@ class AuditReport:
     total_tokens: int
     percent_of_window: float
     grade: str
+    diff: AuditDiff | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "tokenizer_backend": self.tokenizer_backend,
             "context_window": self.context_window,
             "summary": {
@@ -153,3 +207,6 @@ class AuditReport:
             "servers": [server.to_dict() for server in self.servers],
             "findings": [finding.to_dict() for finding in self.findings],
         }
+        if self.diff is not None:
+            payload["diff"] = self.diff.to_dict()
+        return payload

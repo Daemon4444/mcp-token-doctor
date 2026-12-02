@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, or leaking hardcoded secrets — in one zero-dependency CLI command.**
+> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, hiding prompt-injection directives, or leaking hardcoded secrets — in one zero-dependency CLI command.**
 
 [English](README.md) · [简体中文](README_zh.md)
 
@@ -16,14 +16,14 @@
 
 ## Why?
 
-Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, or **VS Code** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, or exposes raw API keys in `.mcp.json`.
+Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, or **Codex CLI** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, or pulls in poisoned tool descriptions.
 
-`mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token & hygiene report in seconds.
+`mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & diff report in seconds.
 
 - **Zero runtime dependencies** — pure Python 3.10+ stdlib (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
-- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, and VS Code.
-- **Live & offline modes** — inspect real `stdio` / `http` MCP servers, run `--static-only` without spawning processes, or pass `--schema-file` in CI.
-- **CI budget gates** — fail pull requests with `--fail-over <tokens>` or `--fail-on-critical`, and export `--format markdown` or `--format json`.
+- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code, Gemini CLI (`~/.gemini/settings.json`), and Codex CLI (`~/.codex/config.toml`).
+- **Live, static & offline modes** — inspect real `stdio` / `http` MCP servers, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
+- **PR token-drift diffing & CI gates** — diff against a baseline with `--diff baseline.json`, fail pull requests with `--fail-over <tokens>`, `--fail-on-increase <tokens>`, or `--fail-on-critical`, and export `--format markdown` or `--format json`.
 
 ---
 
@@ -56,6 +56,7 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 | Code | Severity | What it catches |
 | --- | --- | --- |
+| `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), stealth directives, or credential-path exfiltration lures inside tool/parameter descriptions |
 | `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, etc.) stored in `env`, `headers`, or CLI `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
@@ -71,20 +72,24 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 ## CI / GitHub Actions Usage
 
-Enforce a token budget and block leaked secrets on every pull request:
+Export a baseline snapshot once, then gate pull requests on total budget, token growth, or critical security findings:
 
 ```bash
-# Check project .mcp.json for leaked secrets without spawning servers
+# 1. Export current MCP tool schemas to a baseline snapshot
+mcp-token-doctor --export-schema mcp-baseline.json
+
+# 2. Check project .mcp.json for leaked secrets without spawning servers
 mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
 
-# Gate an MCP server's exported tool schema against a 4,000-token budget
-mcp-token-doctor --schema-file tools-snapshot.json --fail-over 4000 --format markdown
+# 3. Diff PR schema changes against baseline and fail if overhead grows by > 300 tokens
+mcp-token-doctor --schema-file pr-tools.json --diff mcp-baseline.json \
+  --fail-on-increase 300 --fail-on-critical --format markdown
 ```
 
 Exit codes:
 - `0` — Audit succeeded within configured budgets
 - `1` — Configuration / input error
-- `2` — Budget exceeded (`--fail-over`) or critical finding detected (`--fail-on-critical`)
+- `2` — Budget exceeded (`--fail-over`), token growth exceeded (`--fail-on-increase`), or critical finding detected (`--fail-on-critical`)
 
 ---
 

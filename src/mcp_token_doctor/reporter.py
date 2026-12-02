@@ -51,6 +51,39 @@ def render_markdown(report: AuditReport, *, top_n: int = 10) -> str:
             f"{server.total_tokens:,} | {server.percent_of_window:.2f}% | {latency} | **{server.grade}** |"
         )
 
+    if report.diff is not None:
+        diff = report.diff
+        pct_suffix = f" ({diff.percent_change:+.1f}%)" if diff.percent_change is not None else ""
+        lines.extend(
+            [
+                "",
+                "## Baseline Diff",
+                "",
+                (
+                    f"**Baseline:** `{diff.baseline_source}` | "
+                    f"**Token Delta:** `{diff.delta_tokens:+,}` tokens{pct_suffix} "
+                    f"(`{diff.before_total_tokens:,}` -> `{diff.after_total_tokens:,}`) | "
+                    f"**Tools Delta:** `{diff.delta_tools:+d}` "
+                    f"(`{diff.before_total_tools}` -> `{diff.after_total_tools}`)"
+                ),
+            ]
+        )
+        if diff.changes:
+            lines.extend(
+                [
+                    "",
+                    "| Change | Server | Tool | Before | After | Delta |",
+                    "| --- | --- | --- | ---: | ---: | ---: |",
+                ]
+            )
+            for change in diff.changes[: max(1, top_n)]:
+                lines.append(
+                    f"| `{change.status}` | `{change.server}` | `{change.tool}` | "
+                    f"{change.before_tokens:,} | {change.after_tokens:,} | {change.delta_tokens:+,} |"
+                )
+        else:
+            lines.extend(["", "No token or tool changes compared to baseline."])
+
     top_tools = _top_tools(report, top_n)
     if top_tools:
         lines.extend(
@@ -123,6 +156,33 @@ def render_terminal(report: AuditReport, *, top_n: int = 8, color: bool = True) 
     lines.append(paint("-" * 72, _DIM))
     for server in report.servers:
         lines.append(_format_server_row(server, paint=paint, grade_color=grade_color))
+
+    # Baseline diff
+    if report.diff is not None:
+        diff = report.diff
+        delta_col = _RED if diff.delta_tokens > 0 else (_GREEN if diff.delta_tokens < 0 else _DIM)
+        pct_suffix = f" ({diff.percent_change:+.1f}%)" if diff.percent_change is not None else ""
+        lines.append("")
+        lines.append(paint("BASELINE DIFF", _BOLD) + paint(f"  vs {diff.baseline_source}", _DIM))
+        lines.append(
+            f"  Tokens : {diff.before_total_tokens:,} -> {diff.after_total_tokens:,} "
+            f"({paint(f'{diff.delta_tokens:+,} tok{pct_suffix}', _BOLD + delta_col)})  "
+            f"Tools: {diff.before_total_tools} -> {diff.after_total_tools} ({diff.delta_tools:+d})"
+        )
+        for change in diff.changes[: max(1, top_n)]:
+            tag_col = (
+                _RED if change.delta_tokens > 0 else (_GREEN if change.delta_tokens < 0 else _DIM)
+            )
+            label = f"{change.server}:{change.tool}"
+            if len(label) > 36:
+                label = label[:33] + "..."
+            lines.append(
+                f"  {paint(f'[{change.status.upper():<7}]', tag_col)} {label:<36} "
+                f"{change.before_tokens:>6,} -> {change.after_tokens:>6,} "
+                f"({paint(f'{change.delta_tokens:+,}', tag_col)})"
+            )
+        if not diff.changes:
+            lines.append(paint("  No per-tool token changes detected.", _DIM))
 
     # Top token hogs
     top_tools = _top_tools(report, top_n)

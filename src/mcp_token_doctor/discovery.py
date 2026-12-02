@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
+from mcp_token_doctor.tokenizer import TokenCounter
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
 
 
 def default_config_candidates(
@@ -50,6 +56,9 @@ def default_config_candidates(
             ("Cursor (Project)", work_dir / ".cursor" / "mcp.json"),
             ("Windsurf", home_dir / ".codeium" / "windsurf" / "mcp_config.json"),
             ("VS Code", work_dir / ".vscode" / "mcp.json"),
+            ("Gemini CLI", home_dir / ".gemini" / "settings.json"),
+            ("Gemini CLI (Project)", work_dir / ".gemini" / "settings.json"),
+            ("Codex CLI", home_dir / ".codex" / "config.toml"),
         ]
     )
     return candidates
@@ -91,13 +100,19 @@ def discover_configs(
 
 
 def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig]:
-    """Parse an MCP client JSON config file into normalized ``ServerConfig`` items."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    """Parse an MCP client JSON or TOML config file into normalized ``ServerConfig`` items."""
+    if path.suffix.lower() == ".toml":
+        if tomllib is None:
+            raise ValueError("Parsing TOML MCP configs requires Python 3.11+")
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    else:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+
     if not isinstance(raw, dict):
-        raise ValueError("Expected top-level JSON object")
+        raise ValueError("Expected top-level config object")
 
     server_maps: list[dict[str, Any]] = []
-    for key in ("mcpServers", "servers"):
+    for key in ("mcpServers", "mcp_servers", "servers"):
         section = raw.get(key)
         if isinstance(section, dict):
             server_maps.append(section)
@@ -123,14 +138,14 @@ def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig
 def _parse_server_entry(
     name: str, entry: dict[str, Any], *, source_path: str, client: str
 ) -> ServerConfig:
-    disabled = bool(entry.get("disabled", False))
+    disabled = bool(entry.get("disabled", False)) or (entry.get("enabled") is False)
     url = entry.get("url") or entry.get("serverUrl")
     command = entry.get("command")
     raw_args = entry.get("args", [])
     args = tuple(str(a) for a in raw_args) if isinstance(raw_args, list) else ()
     raw_env = entry.get("env", {})
     env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
-    raw_headers = entry.get("headers", {})
+    raw_headers = entry.get("headers") or entry.get("http_headers") or {}
     headers = (
         {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
     )
@@ -203,6 +218,57 @@ def load_schema_snapshot(path: Path) -> list[tuple[ServerConfig, list[ToolDefini
     if not results:
         raise ValueError("No tool definitions found in schema snapshot")
     return results
+
+
+def export_schema_snapshot(
+    entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]],
+    output_path: Path,
+) -> None:
+    """Export inspected MCP tool definitions to an offline JSON snapshot."""
+    servers_payload: dict[str, dict[str, Any]] = {}
+    for cfg, tools, _latency_ms, error, static_only in entries:
+        if cfg.disabled or error is not None or static_only:
+            continue
+        servers_payload[cfg.name] = {
+            "tools": [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                }
+                for tool in tools
+            ]
+        }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps({"servers": servers_payload}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_baseline_tokens(
+    path: Path, *, counter: TokenCounter | None = None
+) -> dict[tuple[str, str], int]:
+    """Load baseline ``(server, tool) -> tokens`` from a JSON report or schema snapshot."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("servers"), list) and "summary" in raw:
+        baseline: dict[tuple[str, str], int] = {}
+        for server in raw["servers"]:
+            if not isinstance(server, dict) or not server.get("name"):
+                continue
+            server_name = str(server["name"])
+            for tool in server.get("tools") or ():
+                if isinstance(tool, dict) and tool.get("name") and "tokens" in tool:
+                    baseline[(server_name, str(tool["name"]))] = int(tool["tokens"])
+        return baseline
+
+    token_counter = counter or TokenCounter()
+    baseline = {}
+    for cfg, tools in load_schema_snapshot(path):
+        for tool in tools:
+            tokens, _ = token_counter.count_tool(tool)
+            baseline[(cfg.name, tool.name)] = tokens
+    return baseline
 
 
 def _parse_tools(items: list[Any]) -> list[ToolDefinition]:
