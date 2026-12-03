@@ -1,12 +1,16 @@
-"""Format ``AuditReport`` into crisp Terminal, Markdown, or JSON outputs."""
+"""Format ``AuditReport`` into crisp Terminal, Markdown, JSON, or SARIF 2.1.0 outputs."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
+from pathlib import Path
+from typing import Any
 
-from mcp_token_doctor.models import AuditReport, ServerReport, ToolReport
+from mcp_token_doctor import __version__
+from mcp_token_doctor.models import AuditReport, Finding, ServerReport, Severity, ToolReport
 
 _RESET = "\033[0m"
 _BOLD = "\033[1m"
@@ -25,6 +29,163 @@ def should_use_color(*, no_color: bool = False) -> bool:
 
 def render_json(report: AuditReport) -> str:
     return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+
+
+_SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+_REPO_URL = "https://github.com/Daemon4444/mcp-token-doctor"
+
+_SEVERITY_TO_SARIF_LEVEL: dict[Severity, str] = {
+    "critical": "error",
+    "warning": "warning",
+    "info": "note",
+}
+
+_SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
+    "TOOL_POISONING_SUSPECT": (
+        "Tool or parameter description contains suspected prompt-injection or exfiltration directives.",
+        ("security", "mcp", "prompt-injection"),
+    ),
+    "HARDCODED_SECRET": (
+        "Hardcoded API key or secret token detected in MCP server configuration.",
+        ("security", "mcp", "secrets"),
+    ),
+    "INSECURE_HTTP_URL": (
+        "Remote MCP server uses unencrypted http:// transport.",
+        ("security", "mcp", "transport"),
+    ),
+    "BLOAT_TOOL_TOKENS": (
+        "Single MCP tool schema consumes excessive context-window tokens.",
+        ("mcp", "token-efficiency"),
+    ),
+    "BLOAT_DESCRIPTION": (
+        "MCP tool description is overly verbose and bloats prompt context.",
+        ("mcp", "token-efficiency"),
+    ),
+    "DEEP_SCHEMA_NESTING": (
+        "MCP tool input JSON Schema is deeply nested.",
+        ("mcp", "schema-quality"),
+    ),
+    "TOO_MANY_TOOLS": (
+        "Single MCP server exposes too many tools.",
+        ("mcp", "token-efficiency"),
+    ),
+    "TOTAL_TOOL_OVERLOAD": (
+        "Workspace exposes too many active MCP tools across servers.",
+        ("mcp", "token-efficiency"),
+    ),
+    "DUPLICATE_TOOL_NAME": (
+        "Multiple MCP servers advertise the same tool name.",
+        ("mcp", "reliability"),
+    ),
+    "SLOW_STARTUP": (
+        "MCP server initialization and tools/list exceeded latency threshold.",
+        ("mcp", "performance"),
+    ),
+    "MISSING_DESCRIPTION": (
+        "MCP tool is missing a description.",
+        ("mcp", "schema-quality"),
+    ),
+}
+
+
+def _normalize_sarif_uri(raw_path: str | None) -> str:
+    """Convert a local config or snapshot path into a relative POSIX URI for SARIF."""
+    if not raw_path or raw_path.startswith("<"):
+        return "mcp-config.json"
+    candidate = Path(raw_path)
+    try:
+        rel = candidate.resolve().relative_to(Path.cwd().resolve())
+        return rel.as_posix()
+    except (ValueError, OSError):
+        pass
+    posix = candidate.as_posix().lstrip("/")
+    return posix or "mcp-config.json"
+
+
+def _sarif_fingerprint(finding: Finding, artifact_uri: str) -> str:
+    raw = f"{finding.code}:{finding.server}:{finding.tool or ''}:{artifact_uri}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def render_sarif(report: AuditReport) -> str:
+    """Render an ``AuditReport`` as a SARIF 2.1.0 document for GitHub Code Scanning."""
+    server_sources = {server.name: server.source_path for server in report.servers}
+    default_source = report.servers[0].source_path if report.servers else None
+
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+
+    for finding in report.findings:
+        level = _SEVERITY_TO_SARIF_LEVEL.get(finding.severity, "warning")
+        if finding.code not in rules_by_id:
+            short_desc, tags = _SARIF_RULE_METADATA.get(
+                finding.code,
+                (f"MCP diagnostic rule {finding.code}.", ("mcp",)),
+            )
+            rules_by_id[finding.code] = {
+                "id": finding.code,
+                "name": finding.code,
+                "shortDescription": {"text": short_desc},
+                "defaultConfiguration": {"level": level},
+                "properties": {"tags": list(tags)},
+            }
+
+        artifact_uri = _normalize_sarif_uri(server_sources.get(finding.server, default_source))
+        message_text = (
+            f"{finding.message} Fix: {finding.suggestion}"
+            if finding.suggestion
+            else finding.message
+        )
+        logical_locations: list[dict[str, str]] = [
+            {"name": finding.server, "kind": "module"},
+        ]
+        if finding.tool:
+            logical_locations.append(
+                {
+                    "name": finding.tool,
+                    "fullyQualifiedName": f"{finding.server}/{finding.tool}",
+                    "kind": "function",
+                }
+            )
+
+        results.append(
+            {
+                "ruleId": finding.code,
+                "level": level,
+                "message": {"text": message_text},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": artifact_uri},
+                            "region": {"startLine": 1},
+                        },
+                        "logicalLocations": logical_locations,
+                    }
+                ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": _sarif_fingerprint(finding, artifact_uri),
+                },
+            }
+        )
+
+    sarif_log = {
+        "$schema": _SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "mcp-token-doctor",
+                        "version": __version__,
+                        "informationUri": _REPO_URL,
+                        "rules": list(rules_by_id.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(sarif_log, indent=2, ensure_ascii=False)
 
 
 def render_markdown(report: AuditReport, *, top_n: int = 10) -> str:

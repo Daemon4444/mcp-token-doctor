@@ -23,7 +23,7 @@ Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Cl
 - **Zero runtime dependencies** — pure Python 3.10+ stdlib (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
 - **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code, Gemini CLI (`~/.gemini/settings.json`), and Codex CLI (`~/.codex/config.toml`).
 - **Live, static & offline modes** — inspect real `stdio` / `http` MCP servers, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
-- **PR token-drift diffing & CI gates** — diff against a baseline with `--diff baseline.json`, fail pull requests with `--fail-over <tokens>`, `--fail-on-increase <tokens>`, or `--fail-on-critical`, and export `--format markdown` or `--format json`.
+- **PR token-drift diffing & CI gates** — diff against a baseline with `--diff baseline.json`, fail pull requests with `--fail-over <tokens>`, `--fail-on-increase <tokens>`, or `--fail-on-critical`, and export `--format markdown`, `--format json`, or `--format sarif` (GitHub Code Scanning).
 
 ---
 
@@ -84,6 +84,9 @@ mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
 # 3. Diff PR schema changes against baseline and fail if overhead grows by > 300 tokens
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-baseline.json \
   --fail-on-increase 300 --fail-on-critical --format markdown
+
+# 4. Export SARIF 2.1.0 for GitHub Code Scanning (Security tab alerts)
+mcp-token-doctor --config .mcp.json --static-only --format sarif > mcp-audit.sarif
 ```
 
 Exit codes:

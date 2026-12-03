@@ -78,6 +78,9 @@ mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
 # 3. 对比 PR 快照与基线，若 Token 增量超过 300 或出现 critical 安全项则返回退出码 2
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-baseline.json \
   --fail-on-increase 300 --fail-on-critical --format markdown
+
+# 4. 导出 SARIF 2.1.0 报告接入 GitHub Code Scanning（Security 标签告警）
+mcp-token-doctor --config .mcp.json --static-only --format sarif > mcp-audit.sarif
 ```
 
 ---

@@ -23,6 +23,7 @@ from mcp_token_doctor.models import ServerConfig, ToolDefinition
 from mcp_token_doctor.reporter import (
     render_json,
     render_markdown,
+    render_sarif,
     render_terminal,
     should_use_color,
 )
@@ -89,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("terminal", "markdown", "json"),
+        choices=("terminal", "markdown", "json", "sarif"),
         default="terminal",
         help="Output format (default: terminal).",
     )
@@ -203,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.format == "json":
         print(render_json(report))
+    elif args.format == "sarif":
+        print(render_sarif(report))
     elif args.format == "markdown":
         print(render_markdown(report, top_n=args.top))
     else:
