@@ -620,3 +620,106 @@ def test_cli_sarif_reports_tool_poisoning_and_demo_virtual_paths(
     for result in demo_results:
         uri = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
         assert not uri.startswith("<")
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "should_flag"),
+    [
+        ("npx", ("-y", "@modelcontextprotocol/server-github"), True),
+        ("npx", ("-y", "@modelcontextprotocol/server-github@latest"), True),
+        ("npx", ("-y", "@modelcontextprotocol/server-github@0.6.2"), False),
+        ("npx", ("-y", "mcp-remote"), True),
+        ("npx", ("-y", "mcp-remote@0.1.15"), False),
+        ("npx", ("-p", "@scope/pkg", "bin"), True),
+        ("npx", ("-p", "@scope/pkg@1.2.3", "bin"), False),
+        ("npx", ("./scripts/local-mcp.js",), False),
+        ("pnpm", ("dlx", "some-mcp-server"), True),
+        ("pnpm", ("dlx", "some-mcp-server@2.0.0"), False),
+        ("npm", ("exec", "--yes", "my-mcp"), True),
+        ("uvx", ("mcp-server-git", "--repository", "."), True),
+        ("uvx", ("mcp-server-git==0.6.2", "--repository", "."), False),
+        ("uvx", ("--from", "git+https://github.com/org/repo", "tool"), True),
+        ("uvx", ("--from", "git+https://github.com/org/repo@v0.3.0", "tool"), False),
+        ("uv", ("tool", "run", "mcp-server-fetch"), True),
+        ("uv", ("tool", "run", "mcp-server-fetch==1.0.0"), False),
+        ("pipx", ("run", "mcp-server-time"), True),
+        ("pipx", ("run", "mcp-server-time==0.5.0"), False),
+        ("python", ("-m", "my_local_server"), False),
+    ],
+)
+def test_analyzer_detects_unpinned_packages(command: str, args: tuple[str, ...], should_flag: bool):
+    cfg = ServerConfig(
+        name="srv",
+        source_path=".mcp.json",
+        client="Cursor",
+        transport="stdio",
+        command=command,
+        args=args,
+    )
+    report = analyze_audit([(cfg, [], None, None, True)])
+    unpinned = [f for f in report.findings if f.code == "UNPINNED_PACKAGE"]
+    assert bool(unpinned) is should_flag
+    if should_flag:
+        assert unpinned[0].severity == "warning"
+
+
+def test_cli_ignore_rule_and_output_file(tmp_path: Path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "gh": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github"],
+                        "env": {"GITHUB_TOKEN": "ghp_1234567890abcdefghijklmnop"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_sarif = tmp_path / "reports" / "audit.sarif"
+    exit_code = main(
+        [
+            "--config",
+            str(cfg),
+            "--static-only",
+            "--format",
+            "sarif",
+            "--ignore-rule",
+            "hardcoded_secret",
+            "--fail-on-critical",
+            "--output",
+            str(out_sarif),
+        ]
+    )
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert out_sarif.is_file()
+
+    sarif = json.loads(out_sarif.read_text(encoding="utf-8"))
+    rule_ids = [r["ruleId"] for r in sarif["runs"][0]["results"]]
+    assert rule_ids == ["UNPINNED_PACKAGE"]
+    driver_rules = {r["id"]: r for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
+    assert "supply-chain" in driver_rules["UNPINNED_PACKAGE"]["properties"]["tags"]
+
+    out_txt = tmp_path / "report.txt"
+    assert (
+        main(
+            [
+                "--demo",
+                "--ignore-rule",
+                "UNPINNED_PACKAGE",
+                "--output",
+                str(out_txt),
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == ""
+    written = out_txt.read_text(encoding="utf-8")
+    assert "\033[" not in written
+    assert "UNPINNED_PACKAGE" not in written

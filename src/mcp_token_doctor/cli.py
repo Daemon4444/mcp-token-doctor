@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--static-only",
         action="store_true",
-        help="Audit config files for secrets and insecure URLs without starting MCP servers.",
+        help="Audit config files for secrets, insecure URLs, and unpinned packages without starting MCP servers.",
     )
     parser.add_argument(
         "--context-window",
@@ -93,6 +93,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("terminal", "markdown", "json", "sarif"),
         default="terminal",
         help="Output format (default: terminal).",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Write the formatted report to a file instead of stdout.",
+    )
+    parser.add_argument(
+        "--ignore-rule",
+        action="append",
+        metavar="CODE",
+        help="Diagnostic rule code to suppress (repeatable, case-insensitive, e.g. UNPINNED_PACKAGE).",
     )
     parser.add_argument(
         "--fail-over",
@@ -188,6 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         entries,
         counter=counter,
         context_window=args.context_window,
+        ignored_rules=args.ignore_rule or (),
     )
 
     if args.diff is not None:
@@ -203,15 +217,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.format == "json":
-        print(render_json(report))
+        rendered = render_json(report)
     elif args.format == "sarif":
-        print(render_sarif(report))
+        rendered = render_sarif(report)
     elif args.format == "markdown":
-        print(render_markdown(report, top_n=args.top))
+        rendered = render_markdown(report, top_n=args.top)
     else:
-        print(
-            render_terminal(report, top_n=args.top, color=should_use_color(no_color=args.no_color))
-        )
+        use_color = False if args.output is not None else should_use_color(no_color=args.no_color)
+        rendered = render_terminal(report, top_n=args.top, color=use_color)
+
+    if args.output is not None:
+        output_path = args.output.expanduser()
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(rendered + "\n", encoding="utf-8")
+        except Exception as exc:
+            print(f"Error writing output file {args.output}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        print(rendered)
 
     if args.fail_over is not None and report.total_tokens > args.fail_over:
         return 2

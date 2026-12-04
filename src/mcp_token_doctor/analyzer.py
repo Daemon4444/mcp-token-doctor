@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Collection
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -80,18 +82,25 @@ def analyze_audit(
     *,
     counter: TokenCounter | None = None,
     context_window: int = 200_000,
+    ignored_rules: Collection[str] = (),
 ) -> AuditReport:
     """Build an ``AuditReport`` from inspected server entries.
 
     Each entry is ``(config, tools, latency_ms, error, static_only)``.
     """
     token_counter = counter or TokenCounter()
+    ignored = frozenset(code.strip().upper() for code in ignored_rules if code.strip())
     findings: list[Finding] = []
     server_reports: list[ServerReport] = []
     tool_owners: dict[str, list[str]] = defaultdict(list)
 
+    def _add_finding(finding: Finding) -> None:
+        if finding.code not in ignored:
+            findings.append(finding)
+
     for config, tools, latency_ms, error, static_only in entries:
-        findings.extend(_audit_server_config(config))
+        for finding in _audit_server_config(config):
+            _add_finding(finding)
 
         if config.disabled:
             server_reports.append(
@@ -111,7 +120,7 @@ def analyze_audit(
             continue
 
         if error is not None:
-            findings.append(
+            _add_finding(
                 Finding(
                     code="SERVER_INSPECT_FAILED",
                     severity="warning",
@@ -176,14 +185,15 @@ def analyze_audit(
                     percent_of_window=pct,
                 )
             )
-            findings.extend(_audit_tool(config.name, tool, tokens=tokens, depth=depth))
+            for finding in _audit_tool(config.name, tool, tokens=tokens, depth=depth):
+                _add_finding(finding)
 
         tool_reports.sort(key=lambda item: item.tokens, reverse=True)
         server_tokens = sum(t.tokens for t in tool_reports)
         server_pct = (server_tokens / context_window) * 100.0 if context_window > 0 else 0.0
 
         if len(tool_reports) > SERVER_TOOLS_WARN:
-            findings.append(
+            _add_finding(
                 Finding(
                     code="TOO_MANY_TOOLS",
                     severity="warning",
@@ -194,7 +204,7 @@ def analyze_audit(
             )
 
         if latency_ms is not None and latency_ms > LATENCY_WARN_MS:
-            findings.append(
+            _add_finding(
                 Finding(
                     code="SLOW_STARTUP",
                     severity="warning",
@@ -230,7 +240,7 @@ def analyze_audit(
 
     for tool_name, owners in sorted(tool_owners.items()):
         if len(owners) > 1:
-            findings.append(
+            _add_finding(
                 Finding(
                     code="DUPLICATE_TOOL_NAME",
                     severity="warning",
@@ -246,7 +256,7 @@ def analyze_audit(
     total_pct = (total_tokens / context_window) * 100.0 if context_window > 0 else 0.0
 
     if total_tools > TOTAL_TOOLS_WARN:
-        findings.append(
+        _add_finding(
             Finding(
                 code="TOTAL_TOOL_OVERLOAD",
                 severity="warning",
@@ -413,7 +423,179 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
                 )
                 break
 
+    unpinned = _detect_unpinned_package(config)
+    if unpinned is not None:
+        runner, package_spec = unpinned
+        pin_example = (
+            f"{package_spec}==<version>"
+            if runner in {"uvx", "uv tool run", "pipx run"}
+            else f"{package_spec}@<version>"
+        )
+        findings.append(
+            Finding(
+                code="UNPINNED_PACKAGE",
+                severity="warning",
+                server=config.name,
+                message=(
+                    f"Launches unpinned package '{package_spec}' via {runner} "
+                    f"inside {config.source_path}."
+                ),
+                suggestion=(
+                    f"Pin an explicit version (e.g. '{pin_example}') to prevent silent rug-pull "
+                    "tool-definition changes and reduce cold-start resolution latency."
+                ),
+            )
+        )
+
     return findings
+
+
+_JS_UNPINNED_TAGS = frozenset({"", "latest", "next", "canary", "beta", "alpha", "nightly", "dev"})
+_JS_VALUE_FLAGS = frozenset(
+    {"-c", "--call", "--shell", "--prefix", "--userconfig", "--cache", "--registry"}
+)
+_PY_VALUE_FLAGS = frozenset(
+    {
+        "-p",
+        "--python",
+        "--with",
+        "--with-requirements",
+        "--index-url",
+        "--extra-index-url",
+        "--index",
+        "--default-index",
+        "--find-links",
+        "-f",
+        "--cache-dir",
+        "--config-file",
+    }
+)
+
+
+def _is_local_path_spec(spec: str) -> bool:
+    return (
+        spec in {".", ".."}
+        or spec.startswith(("./", "../", "/", "~", "file:"))
+        or "\\" in spec
+        or spec.endswith((".js", ".mjs", ".cjs", ".ts", ".py"))
+    )
+
+
+def _is_js_package_pinned(spec: str) -> bool:
+    if _is_local_path_spec(spec):
+        return True
+    if spec.startswith(("http://", "https://", "git+", "github:", "gitlab:", "bitbucket:")):
+        return "#" in spec and bool(spec.rsplit("#", 1)[1].strip())
+    if spec.startswith("@"):
+        if "/" not in spec:
+            return True
+        rest = spec.split("/", 1)[1]
+        if "@" not in rest:
+            return False
+        version = rest.rsplit("@", 1)[1].strip().lower()
+        return version not in _JS_UNPINNED_TAGS
+    if "@" not in spec:
+        return False
+    version = spec.rsplit("@", 1)[1].strip().lower()
+    return version not in _JS_UNPINNED_TAGS
+
+
+def _is_py_package_pinned(spec: str) -> bool:
+    if _is_local_path_spec(spec):
+        return True
+    if spec.startswith(("git+", "http://", "https://")):
+        parsed = urlparse(spec)
+        path_part = parsed.path or ""
+        return "@" in path_part and bool(path_part.rsplit("@", 1)[1].strip())
+    if "==" in spec:
+        return bool(spec.split("==", 1)[1].strip())
+    if "@" in spec:
+        version = spec.rsplit("@", 1)[1].strip().lower()
+        return version not in _JS_UNPINNED_TAGS
+    return False
+
+
+def _extract_js_package(args: tuple[str, ...]) -> str | None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg in {"-p", "--package"}:
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith("--package="):
+            return arg.split("=", 1)[1] or None
+        if arg in _JS_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
+def _extract_py_package(args: tuple[str, ...]) -> str | None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg in {"--from", "--spec"}:
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith(("--from=", "--spec=")):
+            return arg.split("=", 1)[1] or None
+        if arg in _PY_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
+def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
+    if config.transport != "stdio" or not config.command or not config.args:
+        return None
+    cmd = PurePosixPath(config.command.replace("\\", "/")).name.lower()
+    for suffix in (".cmd", ".exe", ".bat"):
+        if cmd.endswith(suffix):
+            cmd = cmd[: -len(suffix)]
+            break
+
+    args = config.args
+    if cmd in {"npx", "pnpx", "bunx"}:
+        pkg = _extract_js_package(args)
+        if pkg and not _is_js_package_pinned(pkg):
+            return cmd, pkg
+        return None
+    if cmd == "npm" and args[:1] == ("exec",):
+        pkg = _extract_js_package(args[1:])
+        if pkg and not _is_js_package_pinned(pkg):
+            return "npm exec", pkg
+        return None
+    if cmd == "pnpm" and args[:1] == ("dlx",):
+        pkg = _extract_js_package(args[1:])
+        if pkg and not _is_js_package_pinned(pkg):
+            return "pnpm dlx", pkg
+        return None
+    if cmd == "uvx":
+        pkg = _extract_py_package(args)
+        if pkg and not _is_py_package_pinned(pkg):
+            return "uvx", pkg
+        return None
+    if cmd == "uv" and args[:2] == ("tool", "run"):
+        pkg = _extract_py_package(args[2:])
+        if pkg and not _is_py_package_pinned(pkg):
+            return "uv tool run", pkg
+        return None
+    if cmd == "pipx" and args[:1] == ("run",):
+        pkg = _extract_py_package(args[1:])
+        if pkg and not _is_py_package_pinned(pkg):
+            return "pipx run", pkg
+        return None
+    return None
 
 
 def _detect_hardcoded_secret(key: str, value: str) -> str | None:

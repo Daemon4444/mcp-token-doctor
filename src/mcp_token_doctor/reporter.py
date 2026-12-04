@@ -53,6 +53,10 @@ _SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
         "Remote MCP server uses unencrypted http:// transport.",
         ("security", "mcp", "transport"),
     ),
+    "UNPINNED_PACKAGE": (
+        "MCP server runs an unpinned npx/uvx/pipx package vulnerable to silent supply-chain changes.",
+        ("security", "mcp", "supply-chain"),
+    ),
     "BLOAT_TOOL_TOKENS": (
         "Single MCP tool schema consumes excessive context-window tokens.",
         ("mcp", "token-efficiency"),
