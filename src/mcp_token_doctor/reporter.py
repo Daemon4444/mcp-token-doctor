@@ -230,6 +230,11 @@ def render_markdown(report: AuditReport, *, top_n: int = 10) -> str:
                     f"(`{diff.before_total_tokens:,}` -> `{diff.after_total_tokens:,}`) | "
                     f"**Tools Delta:** `{diff.delta_tools:+d}` "
                     f"(`{diff.before_total_tools}` -> `{diff.after_total_tools}`)"
+                    + (
+                        f" | **Schema Drift:** `{diff.drifted_tools}` tool(s)"
+                        if diff.drifted_tools > 0
+                        else ""
+                    )
                 ),
             ]
         )
@@ -242,8 +247,15 @@ def render_markdown(report: AuditReport, *, top_n: int = 10) -> str:
                 ]
             )
             for change in diff.changes[: max(1, top_n)]:
+                status_label = (
+                    "changed (schema drift)"
+                    if change.status == "changed"
+                    and change.schema_changed
+                    and change.delta_tokens == 0
+                    else change.status
+                )
                 lines.append(
-                    f"| `{change.status}` | `{change.server}` | `{change.tool}` | "
+                    f"| `{status_label}` | `{change.server}` | `{change.tool}` | "
                     f"{change.before_tokens:,} | {change.after_tokens:,} | {change.delta_tokens:+,} |"
                 )
         else:
@@ -329,25 +341,41 @@ def render_terminal(report: AuditReport, *, top_n: int = 8, color: bool = True) 
         pct_suffix = f" ({diff.percent_change:+.1f}%)" if diff.percent_change is not None else ""
         lines.append("")
         lines.append(paint("BASELINE DIFF", _BOLD) + paint(f"  vs {diff.baseline_source}", _DIM))
+        drift_suffix = (
+            f"  {paint(f'Schema Drift: {diff.drifted_tools}', _BOLD + _YELLOW)}"
+            if diff.drifted_tools > 0
+            else ""
+        )
         lines.append(
             f"  Tokens : {diff.before_total_tokens:,} -> {diff.after_total_tokens:,} "
             f"({paint(f'{diff.delta_tokens:+,} tok{pct_suffix}', _BOLD + delta_col)})  "
             f"Tools: {diff.before_total_tools} -> {diff.after_total_tools} ({diff.delta_tools:+d})"
+            f"{drift_suffix}"
         )
         for change in diff.changes[: max(1, top_n)]:
+            is_silent_drift = (
+                change.status == "changed" and change.schema_changed and change.delta_tokens == 0
+            )
             tag_col = (
-                _RED if change.delta_tokens > 0 else (_GREEN if change.delta_tokens < 0 else _DIM)
+                _YELLOW
+                if is_silent_drift
+                else (
+                    _RED
+                    if change.delta_tokens > 0
+                    else (_GREEN if change.delta_tokens < 0 else _DIM)
+                )
             )
             label = f"{change.server}:{change.tool}"
             if len(label) > 36:
                 label = label[:33] + "..."
+            drift_note = paint(" [schema changed]", _YELLOW) if is_silent_drift else ""
             lines.append(
                 f"  {paint(f'[{change.status.upper():<7}]', tag_col)} {label:<36} "
                 f"{change.before_tokens:>6,} -> {change.after_tokens:>6,} "
-                f"({paint(f'{change.delta_tokens:+,}', tag_col)})"
+                f"({paint(f'{change.delta_tokens:+,}', tag_col)}){drift_note}"
             )
         if not diff.changes:
-            lines.append(paint("  No per-tool token changes detected.", _DIM))
+            lines.append(paint("  No per-tool token or schema changes detected.", _DIM))
 
     # Top token hogs
     top_tools = _top_tools(report, top_n)

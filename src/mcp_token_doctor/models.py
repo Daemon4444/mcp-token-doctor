@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -33,6 +35,21 @@ class ToolDefinition:
     name: str
     description: str
     input_schema: dict[str, Any]
+
+
+def hash_tool_definition(tool: ToolDefinition) -> str:
+    """Compute a deterministic SHA-256 digest of a tool's canonical definition."""
+    canonical = json.dumps(
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": tool.input_schema,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -72,9 +89,10 @@ class ToolReport:
     param_count: int
     tokens: int
     percent_of_window: float
+    schema_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "server": self.server,
             "name": self.name,
             "description_chars": self.description_chars,
@@ -84,6 +102,9 @@ class ToolReport:
             "tokens": self.tokens,
             "percent_of_window": round(self.percent_of_window, 3),
         }
+        if self.schema_hash:
+            payload["schema_hash"] = self.schema_hash
+        return payload
 
 
 @dataclass(frozen=True)
@@ -124,7 +145,7 @@ class ServerReport:
 
 @dataclass(frozen=True)
 class ToolDiff:
-    """Token delta for one added, removed, or modified tool vs a baseline."""
+    """Token and schema integrity delta for one added, removed, or modified tool."""
 
     server: str
     tool: str
@@ -132,21 +153,30 @@ class ToolDiff:
     before_tokens: int
     after_tokens: int
     delta_tokens: int
+    schema_changed: bool = False
+    before_hash: str | None = None
+    after_hash: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "server": self.server,
             "tool": self.tool,
             "status": self.status,
             "before_tokens": self.before_tokens,
             "after_tokens": self.after_tokens,
             "delta_tokens": self.delta_tokens,
+            "schema_changed": self.schema_changed,
         }
+        if self.before_hash is not None:
+            payload["before_hash"] = self.before_hash
+        if self.after_hash is not None:
+            payload["after_hash"] = self.after_hash
+        return payload
 
 
 @dataclass(frozen=True)
 class AuditDiff:
-    """Aggregate token and tool count diff against a baseline snapshot or report."""
+    """Aggregate token, tool count, and schema drift diff against a baseline."""
 
     baseline_source: str
     before_total_tokens: int
@@ -157,6 +187,7 @@ class AuditDiff:
     after_total_tools: int
     delta_tools: int
     changes: tuple[ToolDiff, ...] = ()
+    drifted_tools: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -170,6 +201,7 @@ class AuditDiff:
             "before_total_tools": self.before_total_tools,
             "after_total_tools": self.after_total_tools,
             "delta_tools": self.delta_tools,
+            "drifted_tools": self.drifted_tools,
             "changes": [change.to_dict() for change in self.changes],
         }
 

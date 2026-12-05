@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, hiding prompt-injection directives, running unpinned packages, or leaking hardcoded secrets — in one zero-dependency CLI command.**
+> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, hiding prompt-injection directives, mutating tool schemas (rug-pulls), running unpinned packages, or leaking hardcoded secrets — in one zero-dependency CLI command or GitHub Action.**
 
 [English](README.md) · [简体中文](README_zh.md)
 
@@ -16,14 +16,14 @@
 
 ## Why?
 
-Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, or **Codex CLI** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx` packages, or pulls in poisoned tool descriptions.
+Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, or **Codex CLI** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx` packages, or pulls in silently mutated / poisoned tool descriptions.
 
-`mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & diff report in seconds.
+`mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & schema-integrity report in seconds.
 
 - **Zero runtime dependencies** — pure Python 3.10+ stdlib (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
 - **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code, Gemini CLI (`~/.gemini/settings.json`), and Codex CLI (`~/.codex/config.toml`).
-- **Live, static & offline modes** — inspect real `stdio` / `http` MCP servers, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
-- **PR token-drift diffing & CI gates** — diff against a baseline with `--diff baseline.json`, suppress noisy rules with `--ignore-rule`, write reports cleanly with `-o / --output`, fail pull requests with `--fail-over`, `--fail-on-increase`, or `--fail-on-critical`, and export `--format markdown`, `--format json`, or `--format sarif` (GitHub Code Scanning).
+- **Live, static, filtered & offline modes** — inspect real `stdio` / `http` MCP servers, scope runs with `--server` / `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
+- **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256) to catch even 0-token-delta description/schema mutations via `--diff lock.json --fail-on-drift`, suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output`, gates PRs with `--fail-over`, `--fail-on-increase`, `--fail-on-drift`, or `--fail-on-critical`, and ships a ready-to-use **GitHub Action** with SARIF 2.1.0 output.
 
 ---
 
@@ -35,8 +35,9 @@ Run directly with [`uvx`](https://docs.astral.sh/uv/) (no installation required)
 # Instant preview with a realistic multi-server dataset
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --demo
 
-# Auto-discover and audit your local MCP configs
+# Auto-discover and audit your local MCP configs (or focus on specific servers)
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor
+uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --server github --server postgres
 
 # Static security & hygiene check only (does not start any MCP server)
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --static-only
@@ -71,30 +72,52 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 ---
 
-## CI / GitHub Actions Usage
+## GitHub Action (Zero-Setup CI & Code Scanning)
 
-Export a baseline snapshot once, then gate pull requests on total budget, token growth, or critical security findings:
+Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dependencies, runs offline in < 1 second):
+
+```yaml
+- name: Audit MCP configs & upload SARIF
+  uses: Daemon4444/mcp-token-doctor@v0.4.0
+  with:
+    config: .mcp.json
+    static-only: "true"
+    format: sarif
+    output: mcp-audit.sarif
+    fail-on-critical: "true"
+
+- name: Upload SARIF to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: mcp-audit.sarif
+```
+
+## CLI CI Gates & Rug-Pull Lockfile Verification
 
 ```bash
-# 1. Export current MCP tool schemas to a baseline snapshot
-mcp-token-doctor --export-schema mcp-baseline.json
+# 1. Export current MCP tool schemas as a locked baseline snapshot
+mcp-token-doctor --export-schema mcp-lock.json
 
-# 2. Check project .mcp.json for leaked secrets & unpinned packages without spawning servers
+# 2. Detect ANY silent tool definition mutation (even 0-token-delta rug-pulls)
+mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json --fail-on-drift
+
+# 3. Check project .mcp.json for leaked secrets & unpinned packages without spawning servers
 mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
 
-# 3. Diff PR schema changes against baseline and fail if overhead grows by > 300 tokens
-mcp-token-doctor --schema-file pr-tools.json --diff mcp-baseline.json \
+# 4. Diff PR schema changes against baseline and fail if overhead grows by > 300 tokens
+mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json \
   --fail-on-increase 300 --fail-on-critical --format markdown --output pr-comment.md
 
-# 4. Export SARIF 2.1.0 for GitHub Code Scanning (with optional rule suppression)
+# 5. Export SARIF 2.1.0 for GitHub Code Scanning (with optional rule suppression)
 mcp-token-doctor --config .mcp.json --static-only --format sarif \
   --ignore-rule UNPINNED_PACKAGE --output mcp-audit.sarif
 ```
 
 Exit codes:
 - `0` — Audit succeeded within configured budgets
-- `1` — Configuration / input error
-- `2` — Budget exceeded (`--fail-over`), token growth exceeded (`--fail-on-increase`), or critical finding detected (`--fail-on-critical`)
+- `1` — Configuration / input / filter error
+- `2` — Budget exceeded (`--fail-over`), token growth exceeded (`--fail-on-increase`), schema drift detected (`--fail-on-drift`), or critical finding detected (`--fail-on-critical`)
 
 ---
 

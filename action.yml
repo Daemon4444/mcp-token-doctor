@@ -1,0 +1,166 @@
+name: "MCP Token Doctor"
+description: "Audit MCP server configs and tool schemas for context token bloat, tool poisoning, rug-pull drift, unpinned packages, and secret leaks."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  config:
+    description: "Comma- or newline-separated MCP config file path(s) (e.g. .mcp.json)."
+    required: false
+    default: ""
+  schema-file:
+    description: "Path to an offline MCP tool schema snapshot JSON file."
+    required: false
+    default: ""
+  diff:
+    description: "Path to a baseline schema snapshot or JSON report for token/schema drift diffing."
+    required: false
+    default: ""
+  static-only:
+    description: "Audit config files statically without spawning MCP server processes."
+    required: false
+    default: "false"
+  demo:
+    description: "Run against the built-in multi-server demo dataset."
+    required: false
+    default: "false"
+  server:
+    description: "Comma- or newline-separated MCP server name(s) to include."
+    required: false
+    default: ""
+  exclude-server:
+    description: "Comma- or newline-separated MCP server name(s) to exclude."
+    required: false
+    default: ""
+  format:
+    description: "Output format: terminal, markdown, json, or sarif."
+    required: false
+    default: "markdown"
+  output:
+    description: "Optional file path to write the rendered report."
+    required: false
+    default: ""
+  ignore-rule:
+    description: "Comma- or newline-separated diagnostic rule code(s) to suppress."
+    required: false
+    default: ""
+  context-window:
+    description: "Target LLM context window size in tokens."
+    required: false
+    default: "200000"
+  top:
+    description: "Number of heaviest tools to include in terminal/markdown tables."
+    required: false
+    default: "8"
+  fail-over:
+    description: "Fail with exit code 2 if total MCP tool tokens exceed this threshold."
+    required: false
+    default: ""
+  fail-on-increase:
+    description: "Fail with exit code 2 if token delta vs diff baseline exceeds this threshold."
+    required: false
+    default: ""
+  fail-on-drift:
+    description: "Fail with exit code 2 if any tool was added, removed, or changed schema hash vs diff baseline."
+    required: false
+    default: "false"
+  fail-on-critical:
+    description: "Fail with exit code 2 if any critical finding is detected."
+    required: false
+    default: "false"
+
+outputs:
+  report-path:
+    description: "Path to the written report file when the output input is specified."
+    value: ${{ steps.run-doctor.outputs.report-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run mcp-token-doctor
+      id: run-doctor
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SCHEMA_FILE: ${{ inputs.schema-file }}
+        INPUT_DIFF: ${{ inputs.diff }}
+        INPUT_STATIC_ONLY: ${{ inputs.static-only }}
+        INPUT_DEMO: ${{ inputs.demo }}
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_EXCLUDE_SERVER: ${{ inputs.exclude-server }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_IGNORE_RULE: ${{ inputs.ignore-rule }}
+        INPUT_CONTEXT_WINDOW: ${{ inputs.context-window }}
+        INPUT_TOP: ${{ inputs.top }}
+        INPUT_FAIL_OVER: ${{ inputs.fail-over }}
+        INPUT_FAIL_ON_INCREASE: ${{ inputs.fail-on-increase }}
+        INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        INPUT_FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical }}
+      run: |
+        python3 - <<'PY'
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        def split_list(raw: str) -> list[str]:
+            items: list[str] = []
+            for line in raw.splitlines():
+                for part in line.split(","):
+                    val = part.strip()
+                    if val:
+                        items.append(val)
+            return items
+
+        def is_true(raw: str) -> bool:
+            return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+        action_path = Path(os.environ["ACTION_PATH"])
+        src_path = str(action_path / "src")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+        cmd = [sys.executable, "-m", "mcp_token_doctor"]
+        for cfg in split_list(os.environ.get("INPUT_CONFIG", "")):
+            cmd.extend(["--config", cfg])
+        if schema_file := os.environ.get("INPUT_SCHEMA_FILE", "").strip():
+            cmd.extend(["--schema-file", schema_file])
+        if diff := os.environ.get("INPUT_DIFF", "").strip():
+            cmd.extend(["--diff", diff])
+        if is_true(os.environ.get("INPUT_STATIC_ONLY", "")):
+            cmd.append("--static-only")
+        if is_true(os.environ.get("INPUT_DEMO", "")):
+            cmd.append("--demo")
+        for srv in split_list(os.environ.get("INPUT_SERVER", "")):
+            cmd.extend(["--server", srv])
+        for srv in split_list(os.environ.get("INPUT_EXCLUDE_SERVER", "")):
+            cmd.extend(["--exclude-server", srv])
+        if fmt := os.environ.get("INPUT_FORMAT", "").strip():
+            cmd.extend(["--format", fmt])
+        output_path = os.environ.get("INPUT_OUTPUT", "").strip()
+        if output_path:
+            cmd.extend(["--output", output_path])
+        for rule in split_list(os.environ.get("INPUT_IGNORE_RULE", "")):
+            cmd.extend(["--ignore-rule", rule])
+        if cw := os.environ.get("INPUT_CONTEXT_WINDOW", "").strip():
+            cmd.extend(["--context-window", cw])
+        if top := os.environ.get("INPUT_TOP", "").strip():
+            cmd.extend(["--top", top])
+        if fail_over := os.environ.get("INPUT_FAIL_OVER", "").strip():
+            cmd.extend(["--fail-over", fail_over])
+        if fail_inc := os.environ.get("INPUT_FAIL_ON_INCREASE", "").strip():
+            cmd.extend(["--fail-on-increase", fail_inc])
+        if is_true(os.environ.get("INPUT_FAIL_ON_DRIFT", "")):
+            cmd.append("--fail-on-drift")
+        if is_true(os.environ.get("INPUT_FAIL_ON_CRITICAL", "")):
+            cmd.append("--fail-on-critical")
+
+        proc = subprocess.run(cmd, env=env)
+        if output_path and (gh_out := os.environ.get("GITHUB_OUTPUT")):
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"report-path={output_path}\n")
+        raise SystemExit(proc.returncode)
+        PY

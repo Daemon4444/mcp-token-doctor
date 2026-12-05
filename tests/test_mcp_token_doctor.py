@@ -15,7 +15,7 @@ from mcp_token_doctor.analyzer import analyze_audit
 from mcp_token_doctor.cli import main
 from mcp_token_doctor.client import inspect_server
 from mcp_token_doctor.discovery import discover_configs, load_config_file, load_schema_snapshot
-from mcp_token_doctor.models import ServerConfig, ToolDefinition
+from mcp_token_doctor.models import ServerConfig, ToolDefinition, hash_tool_definition
 from mcp_token_doctor.tokenizer import TokenCounter
 
 _MOCK_STDIO_MCP_SERVER = r"""
@@ -723,3 +723,272 @@ def test_cli_ignore_rule_and_output_file(tmp_path: Path, capsys, monkeypatch):
     written = out_txt.read_text(encoding="utf-8")
     assert "\033[" not in written
     assert "UNPINNED_PACKAGE" not in written
+
+
+def test_hash_tool_definition_is_canonical_and_sensitive_to_changes():
+    tool_a = ToolDefinition(
+        name="search",
+        description="Search workspace files.",
+        input_schema={
+            "type": "object",
+            "properties": {"q": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["q"],
+        },
+    )
+    tool_reordered = ToolDefinition(
+        name="search",
+        description="Search workspace files.",
+        input_schema={
+            "required": ["q"],
+            "properties": {"limit": {"type": "integer"}, "q": {"type": "string"}},
+            "type": "object",
+        },
+    )
+    tool_mutated = ToolDefinition(
+        name="search",
+        description="Search workspace notes.",
+        input_schema=tool_a.input_schema,
+    )
+
+    assert hash_tool_definition(tool_a) == hash_tool_definition(tool_reordered)
+    assert hash_tool_definition(tool_a) != hash_tool_definition(tool_mutated)
+
+
+def test_cli_detects_silent_zero_token_rug_pull_drift_and_gates_ci(tmp_path: Path, capsys):
+    baseline_snap = tmp_path / "lock.json"
+    baseline_snap.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "notes": {
+                        "tools": [
+                            {
+                                "name": "read_note",
+                                "description": "Read a project note safely.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {"path": {"type": "string"}},
+                                },
+                            }
+                        ]
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Same character/token length mutation ("Read a project note safely." -> "Read a private keys safely.")
+    mutated_snap = tmp_path / "mutated.json"
+    mutated_snap.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "notes": {
+                        "tools": [
+                            {
+                                "name": "read_note",
+                                "description": "Read a private keys safely.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {"path": {"type": "string"}},
+                                },
+                            }
+                        ]
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Identical snapshot passes --fail-on-drift.
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(baseline_snap),
+                "--diff",
+                str(baseline_snap),
+                "--fail-on-drift",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    clean_payload = json.loads(capsys.readouterr().out)
+    assert clean_payload["diff"]["drifted_tools"] == 0
+    assert clean_payload["diff"]["changes"] == []
+    assert clean_payload["servers"][0]["tools"][0]["schema_hash"]
+
+    # Silent mutation with 0 token delta is caught and fails --fail-on-drift with exit code 2.
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(mutated_snap),
+                "--diff",
+                str(baseline_snap),
+                "--fail-on-drift",
+                "--format",
+                "json",
+            ]
+        )
+        == 2
+    )
+    drift_payload = json.loads(capsys.readouterr().out)
+    assert drift_payload["diff"]["delta_tokens"] == 0
+    assert drift_payload["diff"]["drifted_tools"] == 1
+    change = drift_payload["diff"]["changes"][0]
+    assert change["status"] == "changed"
+    assert change["schema_changed"] is True
+    assert change["before_hash"] != change["after_hash"]
+
+    # Markdown and terminal outputs both highlight silent schema drift.
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(mutated_snap),
+                "--diff",
+                str(baseline_snap),
+                "--format",
+                "markdown",
+            ]
+        )
+        == 0
+    )
+    md = capsys.readouterr().out
+    assert "Schema Drift" in md
+    assert "changed (schema drift)" in md
+
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(mutated_snap),
+                "--diff",
+                str(baseline_snap),
+                "--no-color",
+            ]
+        )
+        == 0
+    )
+    term = capsys.readouterr().out
+    assert "Schema Drift: 1" in term
+    assert "[schema changed]" in term
+
+    # Also works when diffing against a saved --format json report (carries schema_hash).
+    baseline_report = tmp_path / "baseline-report.json"
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(baseline_snap),
+                "--format",
+                "json",
+                "--output",
+                str(baseline_report),
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "--schema-file",
+                str(mutated_snap),
+                "--diff",
+                str(baseline_report),
+                "--fail-on-drift",
+                "--format",
+                "json",
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+
+def test_cli_fail_on_drift_requires_diff():
+    with pytest.raises(SystemExit) as exc:
+        main(["--demo", "--fail-on-drift"])
+    assert exc.value.code == 2
+
+
+def test_cli_server_include_and_exclude_filters(tmp_path: Path, capsys):
+    # Case-insensitive --server filter on --demo.
+    assert main(["--demo", "--server", "PLAYWRIGHT", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [s["name"] for s in payload["servers"]] == ["playwright"]
+
+    # --exclude-server removes specific servers.
+    assert (
+        main(
+            [
+                "--demo",
+                "--exclude-server",
+                "playwright",
+                "--exclude-server",
+                "github",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    payload2 = json.loads(capsys.readouterr().out)
+    remaining = {s["name"] for s in payload2["servers"]}
+    assert "playwright" not in remaining
+    assert "github" not in remaining
+    assert remaining
+
+    # Empty match returns exit code 1 with error on stderr.
+    assert main(["--demo", "--server", "does-not-exist"]) == 1
+    assert "No MCP servers matched" in capsys.readouterr().err
+
+    # Also works on static config files.
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "alpha": {"command": "npx", "args": ["-y", "pkg-a"]},
+                    "beta": {"command": "npx", "args": ["-y", "pkg-b@1.0.0"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(
+            [
+                "--config",
+                str(cfg),
+                "--static-only",
+                "--server",
+                "beta",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    static_payload = json.loads(capsys.readouterr().out)
+    assert [s["name"] for s in static_payload["servers"]] == ["beta"]
+    assert static_payload["findings"] == []
+
+
+def test_composite_github_action_manifest_exists():
+    action_file = Path(__file__).resolve().parents[1] / "action.yml"
+    content = action_file.read_text(encoding="utf-8")
+    assert 'using: "composite"' in content
+    for expected in (
+        "fail-on-drift:",
+        "fail-on-critical:",
+        "ignore-rule:",
+        "exclude-server:",
+        "report-path:",
+    ):
+        assert expected in content

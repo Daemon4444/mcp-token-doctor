@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import TypeVar
 
 from mcp_token_doctor import __version__
 from mcp_token_doctor.analyzer import analyze_audit, compute_diff
@@ -16,7 +17,7 @@ from mcp_token_doctor.demo import build_demo_entries
 from mcp_token_doctor.discovery import (
     discover_configs,
     export_schema_snapshot,
-    load_baseline_tokens,
+    load_baseline,
     load_schema_snapshot,
 )
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
@@ -29,12 +30,34 @@ from mcp_token_doctor.reporter import (
 )
 from mcp_token_doctor.tokenizer import TokenCounter
 
+_T = TypeVar("_T")
+
+
+def _filter_servers(
+    items: list[_T],
+    *,
+    name_of,
+    include: Collection[str],
+    exclude: Collection[str],
+) -> list[_T]:
+    include_set = frozenset(name.strip().lower() for name in include if name.strip())
+    exclude_set = frozenset(name.strip().lower() for name in exclude if name.strip())
+    filtered: list[_T] = []
+    for item in items:
+        server_name = name_of(item).strip().lower()
+        if include_set and server_name not in include_set:
+            continue
+        if server_name in exclude_set:
+            continue
+        filtered.append(item)
+    return filtered
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-token-doctor",
         description=(
-            "Diagnose MCP server context token bloat, tool poisoning, schema issues, "
+            "Diagnose MCP server context token bloat, tool poisoning, rug-pull schema drift, "
             "startup latency, and hardcoded config secrets."
         ),
     )
@@ -58,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--diff",
         type=Path,
-        help="Compare token usage against a baseline schema snapshot or previous --format json report.",
+        help="Compare tokens and canonical tool schema hashes against a baseline snapshot or JSON report.",
     )
     parser.add_argument(
         "--demo",
@@ -69,6 +92,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--static-only",
         action="store_true",
         help="Audit config files for secrets, insecure URLs, and unpinned packages without starting MCP servers.",
+    )
+    parser.add_argument(
+        "--server",
+        action="append",
+        metavar="NAME",
+        help="Audit only matching MCP server name(s) (repeatable, case-insensitive).",
+    )
+    parser.add_argument(
+        "--exclude-server",
+        action="append",
+        metavar="NAME",
+        help="Skip matching MCP server name(s) (repeatable, case-insensitive).",
     )
     parser.add_argument(
         "--context-window",
@@ -120,6 +155,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 2 if token usage increases by more than this many tokens vs --diff.",
     )
     parser.add_argument(
+        "--fail-on-drift",
+        action="store_true",
+        help="Exit with code 2 if any tool was added, removed, or changed schema/description vs --diff.",
+    )
+    parser.add_argument(
         "--fail-on-critical",
         action="store_true",
         help="Exit with code 2 if any critical finding is detected (for CI).",
@@ -151,16 +191,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--fail-on-increase requires --diff <baseline.json>")
         if args.fail_on_increase < 0:
             parser.error("--fail-on-increase must be a non-negative integer")
+    if args.fail_on_drift and args.diff is None:
+        parser.error("--fail-on-drift requires --diff <baseline.json>")
 
+    include_servers = args.server or ()
+    exclude_servers = args.exclude_server or ()
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]] = []
 
     if args.demo:
-        entries = build_demo_entries()
+        entries = _filter_servers(
+            build_demo_entries(),
+            name_of=lambda item: item[0].name,
+            include=include_servers,
+            exclude=exclude_servers,
+        )
+        if not entries:
+            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
+            return 1
     elif args.schema_file is not None:
         try:
             snapshots = load_schema_snapshot(args.schema_file.expanduser())
         except Exception as exc:
             print(f"Error loading schema file {args.schema_file}: {exc}", file=sys.stderr)
+            return 1
+        snapshots = _filter_servers(
+            snapshots,
+            name_of=lambda item: item[0].name,
+            include=include_servers,
+            exclude=exclude_servers,
+        )
+        if not snapshots:
+            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
             return 1
         entries = [(cfg, tools, None, None, False) for cfg, tools in snapshots]
     else:
@@ -173,6 +234,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Pass --config <path>, --schema-file <path>, or try --demo.",
                 file=sys.stderr,
             )
+            return 1
+
+        servers = _filter_servers(
+            servers,
+            name_of=lambda cfg: cfg.name,
+            include=include_servers,
+            exclude=exclude_servers,
+        )
+        if not servers:
+            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
             return 1
 
         if args.static_only:
@@ -207,13 +278,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.diff is not None:
         baseline_path = args.diff.expanduser()
         try:
-            baseline_tokens = load_baseline_tokens(baseline_path, counter=counter)
+            baseline = load_baseline(baseline_path, counter=counter)
         except Exception as exc:
             print(f"Error loading baseline {args.diff}: {exc}", file=sys.stderr)
             return 1
         report = replace(
             report,
-            diff=compute_diff(report, baseline_tokens, baseline_source=str(args.diff)),
+            diff=compute_diff(report, baseline, baseline_source=str(args.diff)),
         )
 
     if args.format == "json":
@@ -244,6 +315,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         and report.diff is not None
         and report.diff.delta_tokens > args.fail_on_increase
     ):
+        return 2
+    if args.fail_on_drift and report.diff is not None and bool(report.diff.changes):
         return 2
     if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
         return 2

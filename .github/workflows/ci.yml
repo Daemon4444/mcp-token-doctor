@@ -14,7 +14,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -29,3 +28,20 @@ jobs:
 
       - name: Run tests
         run: pytest -v
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: doctor
+        uses: ./
+        with:
+          demo: "true"
+          server: "github,playwright"
+          format: sarif
+          output: demo-audit.sarif
+          ignore-rule: "UNPINNED_PACKAGE"
+      - name: Verify action SARIF output
+        run: |
+          test -f "${{ steps.doctor.outputs.report-path }}"
+          python3 -c 'import json; d=json.load(open("demo-audit.sarif")); assert d["version"]=="2.1.0"'

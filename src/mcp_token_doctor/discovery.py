@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mcp_token_doctor.models import ServerConfig, ToolDefinition
+from mcp_token_doctor.models import ServerConfig, ToolDefinition, hash_tool_definition
 from mcp_token_doctor.tokenizer import TokenCounter
 
 try:
@@ -246,20 +246,22 @@ def export_schema_snapshot(
     )
 
 
-def load_baseline_tokens(
+def load_baseline(
     path: Path, *, counter: TokenCounter | None = None
-) -> dict[tuple[str, str], int]:
-    """Load baseline ``(server, tool) -> tokens`` from a JSON report or schema snapshot."""
+) -> dict[tuple[str, str], tuple[int, str | None]]:
+    """Load baseline ``(server, tool) -> (tokens, schema_hash)`` from a JSON report or snapshot."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(raw, dict) and isinstance(raw.get("servers"), list) and "summary" in raw:
-        baseline: dict[tuple[str, str], int] = {}
+        baseline: dict[tuple[str, str], tuple[int, str | None]] = {}
         for server in raw["servers"]:
             if not isinstance(server, dict) or not server.get("name"):
                 continue
             server_name = str(server["name"])
             for tool in server.get("tools") or ():
                 if isinstance(tool, dict) and tool.get("name") and "tokens" in tool:
-                    baseline[(server_name, str(tool["name"]))] = int(tool["tokens"])
+                    raw_hash = tool.get("schema_hash")
+                    schema_hash = str(raw_hash) if isinstance(raw_hash, str) and raw_hash else None
+                    baseline[(server_name, str(tool["name"]))] = (int(tool["tokens"]), schema_hash)
         return baseline
 
     token_counter = counter or TokenCounter()
@@ -267,8 +269,15 @@ def load_baseline_tokens(
     for cfg, tools in load_schema_snapshot(path):
         for tool in tools:
             tokens, _ = token_counter.count_tool(tool)
-            baseline[(cfg.name, tool.name)] = tokens
+            baseline[(cfg.name, tool.name)] = (tokens, hash_tool_definition(tool))
     return baseline
+
+
+def load_baseline_tokens(
+    path: Path, *, counter: TokenCounter | None = None
+) -> dict[tuple[str, str], int]:
+    """Load baseline ``(server, tool) -> tokens`` from a JSON report or schema snapshot."""
+    return {key: tokens for key, (tokens, _) in load_baseline(path, counter=counter).items()}
 
 
 def _parse_tools(items: list[Any]) -> list[ToolDefinition]:

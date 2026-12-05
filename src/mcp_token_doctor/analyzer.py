@@ -18,6 +18,7 @@ from mcp_token_doctor.models import (
     ToolDefinition,
     ToolDiff,
     ToolReport,
+    hash_tool_definition,
 )
 from mcp_token_doctor.tokenizer import TokenCounter
 
@@ -183,6 +184,7 @@ def analyze_audit(
                     param_count=param_count,
                     tokens=tokens,
                     percent_of_window=pct,
+                    schema_hash=hash_tool_definition(tool),
                 )
             )
             for finding in _audit_tool(config.name, tool, tokens=tokens, depth=depth):
@@ -293,65 +295,94 @@ def analyze_audit(
 
 def compute_diff(
     report: AuditReport,
-    baseline_tools: dict[tuple[str, str], int],
+    baseline_tools: dict[tuple[str, str], int | tuple[int, str | None]],
     *,
     baseline_source: str,
 ) -> AuditDiff:
-    """Compare current report token footprint against a baseline tool token map."""
-    current_tools: dict[tuple[str, str], int] = {
-        (server.name, tool.name): tool.tokens for server in report.servers for tool in server.tools
+    """Compare current report tokens and canonical schema hashes against a baseline."""
+    normalized_baseline: dict[tuple[str, str], tuple[int, str | None]] = {
+        key: (value, None) if isinstance(value, int) else value
+        for key, value in baseline_tools.items()
+    }
+    current_tools: dict[tuple[str, str], tuple[int, str | None]] = {
+        (server.name, tool.name): (tool.tokens, tool.schema_hash or None)
+        for server in report.servers
+        for tool in server.tools
     }
 
     changes: list[ToolDiff] = []
-    all_keys = set(baseline_tools) | set(current_tools)
+    all_keys = set(normalized_baseline) | set(current_tools)
     for server_name, tool_name in all_keys:
-        before = baseline_tools.get((server_name, tool_name))
+        before = normalized_baseline.get((server_name, tool_name))
         after = current_tools.get((server_name, tool_name))
         if before is None and after is not None:
+            after_tokens, after_hash = after
             changes.append(
                 ToolDiff(
                     server=server_name,
                     tool=tool_name,
                     status="added",
                     before_tokens=0,
-                    after_tokens=after,
-                    delta_tokens=after,
+                    after_tokens=after_tokens,
+                    delta_tokens=after_tokens,
+                    schema_changed=True,
+                    before_hash=None,
+                    after_hash=after_hash,
                 )
             )
         elif after is None and before is not None:
+            before_tokens, before_hash = before
             changes.append(
                 ToolDiff(
                     server=server_name,
                     tool=tool_name,
                     status="removed",
-                    before_tokens=before,
+                    before_tokens=before_tokens,
                     after_tokens=0,
-                    delta_tokens=-before,
+                    delta_tokens=-before_tokens,
+                    schema_changed=True,
+                    before_hash=before_hash,
+                    after_hash=None,
                 )
             )
-        elif before is not None and after is not None and before != after:
-            changes.append(
-                ToolDiff(
-                    server=server_name,
-                    tool=tool_name,
-                    status="changed",
-                    before_tokens=before,
-                    after_tokens=after,
-                    delta_tokens=after - before,
+        elif before is not None and after is not None:
+            before_tokens, before_hash = before
+            after_tokens, after_hash = after
+            hash_changed = bool(before_hash and after_hash and before_hash != after_hash)
+            if before_tokens != after_tokens or hash_changed:
+                changes.append(
+                    ToolDiff(
+                        server=server_name,
+                        tool=tool_name,
+                        status="changed",
+                        before_tokens=before_tokens,
+                        after_tokens=after_tokens,
+                        delta_tokens=after_tokens - before_tokens,
+                        schema_changed=hash_changed,
+                        before_hash=before_hash,
+                        after_hash=after_hash,
+                    )
                 )
-            )
 
-    changes.sort(key=lambda item: (abs(item.delta_tokens), item.delta_tokens), reverse=True)
+    changes.sort(
+        key=lambda item: (
+            abs(item.delta_tokens),
+            1 if item.schema_changed else 0,
+            item.delta_tokens,
+        ),
+        reverse=True,
+    )
 
-    before_total_tokens = sum(baseline_tools.values())
-    after_total_tokens = sum(current_tools.values())
+    before_total_tokens = sum(tokens for tokens, _ in normalized_baseline.values())
+    after_total_tokens = sum(tokens for tokens, _ in current_tools.values())
     delta_tokens = after_total_tokens - before_total_tokens
     percent_change = (
         (delta_tokens / before_total_tokens) * 100.0 if before_total_tokens > 0 else None
     )
 
-    before_total_tools = len(baseline_tools)
+    before_total_tools = len(normalized_baseline)
     after_total_tools = len(current_tools)
+    drifted_tools = sum(1 for item in changes if item.schema_changed)
 
     return AuditDiff(
         baseline_source=baseline_source,
@@ -363,6 +394,7 @@ def compute_diff(
         after_total_tools=after_total_tools,
         delta_tools=after_total_tools - before_total_tools,
         changes=tuple(changes),
+        drifted_tools=drifted_tools,
     )
 
 
