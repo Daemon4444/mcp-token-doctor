@@ -106,7 +106,7 @@ def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig
             raise ValueError("Parsing TOML MCP configs requires Python 3.11+")
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     else:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(_strip_jsonc(path.read_text(encoding="utf-8")))
 
     if not isinstance(raw, dict):
         raise ValueError("Expected top-level config object")
@@ -296,3 +296,83 @@ def _parse_tools(items: list[Any]) -> list[ToolDefinition]:
             )
         )
     return tools
+
+
+def _strip_jsonc(text: str) -> str:
+    """Strip ``//`` and ``/* ... */`` comments and trailing commas outside JSON strings."""
+    no_comments: list[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    escaped = False
+
+    while i < n:
+        ch = text[i]
+        if in_string:
+            no_comments.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            no_comments.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    no_comments.append("\n")
+                i += 1
+            i = min(n, i + 2)
+        else:
+            no_comments.append(ch)
+            i += 1
+
+    cleaned = "".join(no_comments)
+    out: list[str] = []
+    i = 0
+    n = len(cleaned)
+    in_string = False
+    escaped = False
+
+    while i < n:
+        ch = cleaned[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif ch == ",":
+            j = i + 1
+            while j < n and cleaned[j] in " \t\r\n":
+                j += 1
+            if j < n and cleaned[j] in "}]":
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+
+    return "".join(out)

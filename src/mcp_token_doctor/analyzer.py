@@ -35,7 +35,9 @@ _SENSITIVE_KEY_RE = re.compile(
     r"(token|secret|api[_-]?key|password|passwd|auth|bearer)", re.IGNORECASE
 )
 _ENV_PLACEHOLDER_RE = re.compile(
-    r"^\$\{?[\w.-]+\}?$|^<[^>]+>$|^your[_-]|^xxx+|^changeme$", re.IGNORECASE
+    r"^(?:(?:Bearer|Token|Basic)\s+)?"
+    r"(?:\$\{?[\w.:-]+\}?|env:[\w.-]+|op://\S+|<[^>]+>|your[_-]\S*|xxx+|changeme)$",
+    re.IGNORECASE,
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 

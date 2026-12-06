@@ -992,3 +992,221 @@ def test_composite_github_action_manifest_exists():
         "report-path:",
     ):
         assert expected in content
+
+
+def test_load_config_file_supports_jsonc_comments_and_trailing_commas(tmp_path: Path):
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(
+        r"""{
+  // VS Code / Cursor style MCP config with comments & trailing commas
+  "servers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/", // keep https:// inside string!
+      /* block comment
+         spanning multiple lines */
+      "headers": {
+        "Authorization": "Bearer ${env:GITHUB_TOKEN}",
+        "X-Note": "escaped \"quote\" // still string, }",
+      },
+    },
+  },
+}
+""",
+        encoding="utf-8",
+    )
+
+    servers = load_config_file(cfg, client="VS Code")
+    assert len(servers) == 1
+    assert servers[0].name == "github"
+    assert servers[0].url == "https://api.githubcopilot.com/mcp/"
+    assert servers[0].headers["Authorization"] == "Bearer ${env:GITHUB_TOKEN}"
+    assert servers[0].headers["X-Note"] == 'escaped "quote" // still string, }'
+
+
+def test_secret_detection_ignores_vscode_env_and_bearer_placeholders(tmp_path: Path):
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "safe-remote": {
+                        "url": "https://mcp.example.com",
+                        "env": {
+                            "GITHUB_TOKEN": "${env:GITHUB_TOKEN}",
+                            "API_KEY": "${input:service-api-key}",
+                            "OP_SECRET": "op://Work/Service/api_key",
+                        },
+                        "headers": {
+                            "Authorization": "Bearer ${env:GITHUB_TOKEN}",
+                            "X-Token": "Token ${input:gh-token}",
+                            "X-Basic": "Basic ${BASIC_AUTH}",
+                        },
+                    },
+                    "leaky-remote": {
+                        "url": "https://mcp.example.com",
+                        "headers": {
+                            "Authorization": "Bearer sk-proj-real-secret-1234567890abcdef",
+                        },
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    servers = load_config_file(cfg)
+    report = analyze_audit([(s, [], None, None, True) for s in servers])
+    secret_findings = [f for f in report.findings if f.code == "HARDCODED_SECRET"]
+    assert len(secret_findings) == 1
+    assert secret_findings[0].server == "leaky-remote"
+
+
+def test_inspect_http_sends_initialized_and_paginates_tools_list():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from mcp_token_doctor import __version__
+
+    seen_methods: list[str] = []
+    seen_session_ids: list[str | None] = []
+    seen_client_versions: list[str | None] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            method = body.get("method")
+            seen_methods.append(str(method))
+            seen_session_ids.append(self.headers.get("Mcp-Session-Id"))
+
+            if method == "initialize":
+                seen_client_versions.append(
+                    body.get("params", {}).get("clientInfo", {}).get("version")
+                )
+                payload = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2024-11-05", "capabilities": {}},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Mcp-Session-Id", "sess-123")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            if method == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+
+            if method == "tools/list":
+                cursor = (body.get("params") or {}).get("cursor")
+                if cursor is None:
+                    result = {
+                        "tools": [
+                            {"name": "tool_page_1", "description": "Page 1", "inputSchema": {}}
+                        ],
+                        "nextCursor": "page-2",
+                    }
+                else:
+                    assert cursor == "page-2"
+                    result = {
+                        "tools": [
+                            {"name": "tool_page_2", "description": "Page 2", "inputSchema": {}}
+                        ],
+                    }
+                payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode(
+                    "utf-8"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg = ServerConfig(
+            name="http-paginated",
+            source_path="test.json",
+            client="Custom",
+            transport="http",
+            url=f"http://127.0.0.1:{port}/mcp",
+        )
+        res = inspect_server(cfg, timeout_seconds=5.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.error is None
+    assert [t.name for t in res.tools] == ["tool_page_1", "tool_page_2"]
+    assert seen_methods == ["initialize", "notifications/initialized", "tools/list", "tools/list"]
+    assert seen_session_ids == [None, "sess-123", "sess-123", "sess-123"]
+    assert seen_client_versions == [__version__]
+
+
+def test_inspect_http_tolerates_sse_and_stateless_notification_405():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            method = body.get("method")
+
+            if method == "notifications/initialized":
+                self.send_response(405)
+                self.end_headers()
+                return
+
+            if method == "initialize":
+                resp_obj = {"jsonrpc": "2.0", "id": body["id"], "result": {"capabilities": {}}}
+            else:
+                resp_obj = {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "tools": [{"name": "sse_tool", "description": "Via SSE", "inputSchema": {}}]
+                    },
+                }
+            sse = f"event: message\ndata: {json.dumps(resp_obj)}\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(sse)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg = ServerConfig(
+            name="http-sse",
+            source_path="test.json",
+            client="Custom",
+            transport="http",
+            url=f"http://127.0.0.1:{port}/mcp",
+        )
+        res = inspect_server(cfg, timeout_seconds=5.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.error is None
+    assert [t.name for t in res.tools] == ["sse_tool"]

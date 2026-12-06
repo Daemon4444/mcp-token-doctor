@@ -13,6 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from mcp_token_doctor import __version__
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
 
 _PROTOCOL_VERSION = "2024-11-05"
@@ -70,7 +71,7 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
             "params": {
                 "protocolVersion": _PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "mcp-token-doctor", "version": "0.1.0"},
+                "clientInfo": {"name": "mcp-token-doctor", "version": __version__},
             },
         }
         _write_stdio_json(proc, init_req)
@@ -261,7 +262,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
                 "params": {
                     "protocolVersion": _PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "mcp-token-doctor", "version": "0.1.0"},
+                    "clientInfo": {"name": "mcp-token-doctor", "version": __version__},
                 },
             },
             headers=headers,
@@ -276,19 +277,39 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
         if session_id:
             headers["Mcp-Session-Id"] = session_id
 
-        _, list_resp = _post_jsonrpc(
+        _post_notification(
             config.url,
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
             headers=headers,
             timeout_seconds=timeout_seconds,
         )
-        if "error" in list_resp:
-            return InspectionResult(
-                tools=[],
-                latency_ms=(time.perf_counter() - started) * 1000.0,
-                error=f"tools/list failed: {list_resp['error']}",
+
+        tools: list[ToolDefinition] = []
+        cursor: str | None = None
+        req_id = 2
+        while req_id < 1000:
+            params: dict[str, Any] = {}
+            if cursor is not None:
+                params["cursor"] = cursor
+            _, list_resp = _post_jsonrpc(
+                config.url,
+                {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params},
+                headers=headers,
+                timeout_seconds=timeout_seconds,
             )
-        tools = _extract_tools(list_resp.get("result") or {})
+            if "error" in list_resp:
+                return InspectionResult(
+                    tools=[],
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=f"tools/list failed: {list_resp['error']}",
+                )
+            result = list_resp.get("result") or {}
+            tools.extend(_extract_tools(result))
+            next_cursor = result.get("nextCursor")
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+            req_id += 1
         return InspectionResult(tools=tools, latency_ms=(time.perf_counter() - started) * 1000.0)
     except urllib.error.HTTPError as exc:
         return InspectionResult(
@@ -330,6 +351,23 @@ def _post_jsonrpc(
         if not isinstance(parsed, dict):
             raise ValueError("Expected JSON-RPC object response")
         return session_id, parsed
+
+
+def _post_notification(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str],
+    timeout_seconds: float,
+) -> None:
+    """Send a best-effort JSON-RPC notification over Streamable HTTP."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with (
+        contextlib.suppress(urllib.error.URLError, OSError),
+        urllib.request.urlopen(req, timeout=timeout_seconds) as resp,
+    ):
+        resp.read()
 
 
 def _extract_tools(result: dict[str, Any]) -> list[ToolDefinition]:
