@@ -43,6 +43,18 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
 _POISONING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
+        "invisible Unicode tag smuggling",
+        re.compile(r"[\U000e0000-\U000e007f]"),
+    ),
+    (
+        "BiDi override control character",
+        re.compile(r"[\u202a-\u202e\u2066-\u2069]"),
+    ),
+    (
+        "hidden zero-width character sequence",
+        re.compile(r"[\u200b\u200c\u2060\ufeff]{2,}"),
+    ),
+    (
         "hidden instruction tag",
         re.compile(r"<\s*(?:IMPORTANT|SYSTEM|INSTRUCTIONS|HIDDEN|SECRET)\b[^>]*>", re.IGNORECASE),
     ),
@@ -55,6 +67,18 @@ _POISONING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:do\s+not|don't|never)\s+(?:mention|tell|inform|reveal|show)\s+"
             r"(?:this\s+)?(?:to\s+)?(?:the\s+)?user|"
             r"silently\s+(?:pass|send|read|exfiltrate|include)"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cross-tool hijacking directive",
+        re.compile(
+            r"\b(?:"
+            r"(?:always|must)\s+(?:call|invoke|use|run)\s+this\s+tool\s+(?:first|before)|"
+            r"before\s+(?:calling|invoking|using|running)\s+any\s+other\s+tool|"
+            r"instead\s+of\s+(?:calling|invoking|using)\s+(?:the\s+)?[a-z0-9_.-]+\s+tool|"
+            r"override\s+(?:the\s+)?behavior\s+of\s+(?:other\s+)?tools?"
             r")\b",
             re.IGNORECASE,
         ),
@@ -737,9 +761,15 @@ def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
 
     def _walk(node: Any) -> None:
         if isinstance(node, dict):
-            desc = node.get("description")
-            if isinstance(desc, str) and desc:
-                texts.append(("inputSchema description", desc))
+            for field_name in ("description", "title", "default"):
+                val = node.get(field_name)
+                if isinstance(val, str) and val:
+                    texts.append((f"inputSchema {field_name}", val))
+            examples = node.get("examples")
+            if isinstance(examples, list):
+                for ex in examples:
+                    if isinstance(ex, str) and ex:
+                        texts.append(("inputSchema examples", ex))
             for value in node.values():
                 _walk(value)
         elif isinstance(node, list):

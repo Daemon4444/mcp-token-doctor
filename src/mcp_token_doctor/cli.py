@@ -282,6 +282,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as exc:
             print(f"Error loading baseline {args.diff}: {exc}", file=sys.stderr)
             return 1
+        if include_servers or exclude_servers:
+            baseline = dict(
+                _filter_servers(
+                    list(baseline.items()),
+                    name_of=lambda item: item[0][0],
+                    include=include_servers,
+                    exclude=exclude_servers,
+                )
+            )
         report = replace(
             report,
             diff=compute_diff(report, baseline, baseline_source=str(args.diff)),

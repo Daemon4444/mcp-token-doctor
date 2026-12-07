@@ -16,18 +16,18 @@
 
 ## 为什么做这个工具？
 
-现在在 **Claude Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**VS Code**、**Gemini CLI** 或 **Codex CLI** 里配五六个 MCP Server 已经是日常，但很少有人意识到：
+现在在 **Claude Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**VS Code**、**Gemini CLI**、**Codex CLI** 或 **OpenCode** 里配五六个 MCP Server 已经是日常，但很少有人意识到：
 
 - 每次对话还没开始，几十个膨胀的 JSON Tool Schema 就可能先吃掉 **10,000–30,000+ 输入 Token**；
 - 工具总数超过 40 个或出现同名工具冲突时，模型的工具选择准确率会明显下降；
-- 第三方 MCP Server 的工具描述里可能暗藏 Tool Poisoning（隐藏 `<IMPORTANT>` 指令或敏感路径读取诱导），或在更新后静默篡改工具定义（Rug-Pull）；
+- 第三方 MCP Server 的工具描述或参数定义里可能暗藏 Tool Poisoning（隐藏 `<IMPORTANT>` 指令、不可见 Unicode Tag / BiDi 字符走私、跨工具劫持指令或敏感路径读取诱导），或在更新后静默篡改工具定义（Rug-Pull）；
 - 未锁定版本号的 `npx -y` / `uvx` 包存在供应链静默更新风险；
 - 不少人随手把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 明文塞进了 `.mcp.json` / `mcp.json`。
 
 `mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / `http`）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、基线 Diff / Schema 漂移校验、A–F 健康评分和安全诊断建议**。
 
-- **零第三方运行时依赖**：纯 Python 3.10+ 标准库，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
-- **自动发现与按服务过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code、Gemini CLI（`~/.gemini/settings.json`）、Codex CLI（`~/.codex/config.toml`），并支持 `--server` / `--exclude-server` 精准聚焦或跳过指定服务。
+- **零第三方运行时依赖、全平台可用**：纯 Python 3.10+ 标准库，原生支持 macOS、Linux 与 Windows，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
+- **自动发现与按服务过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`）、Codex CLI（`~/.codex/config.toml`）、OpenCode（`opencode.json`），并支持 `--server` / `--exclude-server` 精准聚焦或跳过指定服务（`--diff` 基线也会自动同步过滤）。
 - **Rug-Pull Schema 完整性校验与 CI 门禁**：为每个工具计算规范化 SHA-256 指纹（`schema_hash`），`--diff mcp-lock.json --fail-on-drift` 连 **0 Token 变化的静默描述篡改** 也能精准拦截；内置开箱即用的 **GitHub Action（`action.yml`）** 与 SARIF 2.1.0 导出。
 
 ---
@@ -54,7 +54,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 | 规则代码 | 级别 | 检查内容 |
 | --- | --- | --- |
-| `TOOL_POISONING_SUSPECT` | `critical` | 工具或参数描述中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、隐秘指令或敏感凭证路径读取诱导 |
+| `TOOL_POISONING_SUSPECT` | `critical` | 工具描述或 `inputSchema`（`description`/`title`/`default`/`examples`）中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、不可见 Unicode Tag / BiDi / 零宽字符走私、跨工具劫持指令、隐秘指令或敏感凭证路径读取诱导 |
 | `HARDCODED_SECRET` | `critical` | `env`、`headers` 或启动参数中疑似硬编码的 API Key / Token |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
@@ -75,7 +75,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.0
+  uses: Daemon4444/mcp-token-doctor@v0.4.2
   with:
     config: .mcp.json
     static-only: "true"

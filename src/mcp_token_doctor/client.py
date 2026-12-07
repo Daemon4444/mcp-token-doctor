@@ -5,8 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import select
+import queue
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -64,6 +65,7 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
 
     try:
         deadline = time.monotonic() + timeout_seconds
+        reader = _StdioReader(proc)
         init_req = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -75,7 +77,7 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
             },
         }
         _write_stdio_json(proc, init_req)
-        init_resp = _read_stdio_response(proc, expected_id=1, deadline=deadline)
+        init_resp = reader.read_response(expected_id=1, deadline=deadline)
         if "error" in init_resp:
             return InspectionResult(
                 tools=[],
@@ -95,7 +97,7 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
             _write_stdio_json(
                 proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params}
             )
-            list_resp = _read_stdio_response(proc, expected_id=req_id, deadline=deadline)
+            list_resp = reader.read_response(expected_id=req_id, deadline=deadline)
             if "error" in list_resp:
                 return InspectionResult(
                     tools=[],
@@ -141,35 +143,69 @@ def _write_stdio_json(proc: subprocess.Popen[bytes], payload: dict[str, Any]) ->
     proc.stdin.flush()
 
 
-def _read_stdio_response(
-    proc: subprocess.Popen[bytes], *, expected_id: int, deadline: float
-) -> dict[str, Any]:
-    """Read JSON-RPC messages (newline-delimited or Content-Length framed) until ``expected_id``."""
-    if proc.stdout is None:
-        raise RuntimeError("Process stdout is unavailable")
+class _StdioReader:
+    """Cross-platform buffered reader for stdio JSON-RPC responses (POSIX and Windows)."""
 
-    fd = proc.stdout.fileno()
-    buf = bytearray()
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        if proc.stdout is None:
+            raise RuntimeError("Process stdout is unavailable")
+        self._proc = proc
+        self._stdout = proc.stdout
+        self._queue: queue.Queue[bytes | None] = queue.Queue()
+        self._buf = bytearray()
+        self._pending: list[dict[str, Any]] = []
+        self._eof = False
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
 
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Timed out reading MCP server stdout")
+    def _pump(self) -> None:
+        try:
+            read_chunk = getattr(self._stdout, "read1", self._stdout.read)
+            while True:
+                chunk = read_chunk(65536)
+                if not chunk:
+                    break
+                self._queue.put(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._queue.put(None)
 
-        ready, _, _ = select.select([fd], [], [], min(remaining, 0.25))
-        if not ready:
-            if proc.poll() is not None:
-                raise RuntimeError(f"Server exited early with code {proc.returncode}")
-            continue
+    def read_response(self, *, expected_id: int, deadline: float) -> dict[str, Any]:
+        """Read newline-delimited or Content-Length framed JSON-RPC until ``expected_id``."""
+        while True:
+            for idx, message in enumerate(self._pending):
+                if message.get("id") == expected_id:
+                    return self._pending.pop(idx)
 
-        chunk = os.read(fd, 65536)
-        if not chunk:
-            raise RuntimeError("Server closed stdout before responding")
-        buf.extend(chunk)
+            if self._eof:
+                if self._proc.poll() is not None:
+                    raise RuntimeError(f"Server exited early with code {self._proc.returncode}")
+                raise RuntimeError("Server closed stdout before responding")
 
-        for message in _drain_messages(buf):
-            if message.get("id") == expected_id:
-                return message
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out reading MCP server stdout")
+
+            try:
+                chunk = self._queue.get(timeout=min(remaining, 0.25))
+            except queue.Empty:
+                if self._proc.poll() is not None and self._queue.empty():
+                    try:
+                        chunk = self._queue.get(timeout=0.05)
+                    except queue.Empty:
+                        raise RuntimeError(
+                            f"Server exited early with code {self._proc.returncode}"
+                        ) from None
+                else:
+                    continue
+
+            if chunk is None:
+                self._eof = True
+                continue
+
+            self._buf.extend(chunk)
+            self._pending.extend(_drain_messages(self._buf))
 
 
 def _drain_messages(buf: bytearray) -> list[dict[str, Any]]:

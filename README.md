@@ -16,13 +16,13 @@
 
 ## Why?
 
-Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, or **Codex CLI** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx` packages, or pulls in silently mutated / poisoned tool descriptions.
+Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, **Codex CLI**, or **OpenCode** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx` packages, or pulls in silently mutated / poisoned tool descriptions.
 
 `mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & schema-integrity report in seconds.
 
-- **Zero runtime dependencies** — pure Python 3.10+ stdlib (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
-- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code, Gemini CLI (`~/.gemini/settings.json`), and Codex CLI (`~/.codex/config.toml`).
-- **Live, static, filtered & offline modes** — inspect real `stdio` / `http` MCP servers, scope runs with `--server` / `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
+- **Zero runtime dependencies & cross-platform** — pure Python 3.10+ stdlib on macOS, Linux, and Windows (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
+- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`), Codex CLI (`~/.codex/config.toml`), and OpenCode (`opencode.json`).
+- **Live, static, filtered & offline modes** — inspect real `stdio` / `http` MCP servers, scope runs (and `--diff` baselines) with `--server` / `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
 - **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256) to catch even 0-token-delta description/schema mutations via `--diff lock.json --fail-on-drift`, suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output`, gates PRs with `--fail-over`, `--fail-on-increase`, `--fail-on-drift`, or `--fail-on-critical`, and ships a ready-to-use **GitHub Action** with SARIF 2.1.0 output.
 
 ---
@@ -57,7 +57,7 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 | Code | Severity | What it catches |
 | --- | --- | --- |
-| `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), stealth directives, or credential-path exfiltration lures inside tool/parameter descriptions |
+| `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), invisible Unicode tag / BiDi / zero-width smuggling, cross-tool hijacking directives, stealth directives, or credential-path exfiltration lures inside tool descriptions and `inputSchema` `description`/`title`/`default`/`examples` |
 | `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, etc.) stored in `env`, `headers`, or CLI `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
@@ -78,7 +78,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.0
+  uses: Daemon4444/mcp-token-doctor@v0.4.2
   with:
     config: .mcp.json
     static-only: "true"

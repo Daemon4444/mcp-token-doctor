@@ -26,25 +26,38 @@ def default_config_candidates(
 
     candidates: list[tuple[str, Path]] = []
     if sys.platform == "darwin":
-        candidates.append(
-            (
-                "Claude Desktop",
-                home_dir
-                / "Library"
-                / "Application Support"
-                / "Claude"
-                / "claude_desktop_config.json",
-            )
+        candidates.extend(
+            [
+                (
+                    "Claude Desktop",
+                    home_dir
+                    / "Library"
+                    / "Application Support"
+                    / "Claude"
+                    / "claude_desktop_config.json",
+                ),
+                (
+                    "VS Code (User)",
+                    home_dir / "Library" / "Application Support" / "Code" / "User" / "mcp.json",
+                ),
+            ]
         )
     elif sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         if appdata:
-            candidates.append(
-                ("Claude Desktop", Path(appdata) / "Claude" / "claude_desktop_config.json")
+            appdata_dir = Path(appdata)
+            candidates.extend(
+                [
+                    ("Claude Desktop", appdata_dir / "Claude" / "claude_desktop_config.json"),
+                    ("VS Code (User)", appdata_dir / "Code" / "User" / "mcp.json"),
+                ]
             )
     else:
-        candidates.append(
-            ("Claude Desktop", home_dir / ".config" / "Claude" / "claude_desktop_config.json")
+        candidates.extend(
+            [
+                ("Claude Desktop", home_dir / ".config" / "Claude" / "claude_desktop_config.json"),
+                ("VS Code (User)", home_dir / ".config" / "Code" / "User" / "mcp.json"),
+            ]
         )
 
     candidates.extend(
@@ -59,6 +72,8 @@ def default_config_candidates(
             ("Gemini CLI", home_dir / ".gemini" / "settings.json"),
             ("Gemini CLI (Project)", work_dir / ".gemini" / "settings.json"),
             ("Codex CLI", home_dir / ".codex" / "config.toml"),
+            ("OpenCode", home_dir / ".config" / "opencode" / "opencode.json"),
+            ("OpenCode (Project)", work_dir / "opencode.json"),
         ]
     )
     return candidates
@@ -112,7 +127,7 @@ def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig
         raise ValueError("Expected top-level config object")
 
     server_maps: list[dict[str, Any]] = []
-    for key in ("mcpServers", "mcp_servers", "servers"):
+    for key in ("mcpServers", "mcp_servers", "servers", "mcp"):
         section = raw.get(key)
         if isinstance(section, dict):
             server_maps.append(section)
@@ -140,10 +155,19 @@ def _parse_server_entry(
 ) -> ServerConfig:
     disabled = bool(entry.get("disabled", False)) or (entry.get("enabled") is False)
     url = entry.get("url") or entry.get("serverUrl")
-    command = entry.get("command")
+    raw_command = entry.get("command")
     raw_args = entry.get("args", [])
-    args = tuple(str(a) for a in raw_args) if isinstance(raw_args, list) else ()
-    raw_env = entry.get("env", {})
+    extra_args: tuple[str, ...] = ()
+    command: str | None = None
+    if isinstance(raw_command, list):
+        cmd_parts = [str(part) for part in raw_command if str(part)]
+        if cmd_parts:
+            command = cmd_parts[0]
+            extra_args = tuple(cmd_parts[1:])
+    elif raw_command is not None:
+        command = str(raw_command)
+    args = extra_args + (tuple(str(a) for a in raw_args) if isinstance(raw_args, list) else ())
+    raw_env = entry.get("env") or entry.get("environment") or {}
     env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
     raw_headers = entry.get("headers") or entry.get("http_headers") or {}
     headers = (
@@ -166,7 +190,7 @@ def _parse_server_entry(
         source_path=source_path,
         client=client,
         transport="stdio",
-        command=str(command) if command is not None else None,
+        command=command,
         args=args,
         env=env,
         disabled=disabled,
