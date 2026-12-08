@@ -35,16 +35,26 @@ class ToolDefinition:
     name: str
     description: str
     input_schema: dict[str, Any]
+    title: str = ""
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    annotations: dict[str, Any] = field(default_factory=dict)
 
 
 def hash_tool_definition(tool: ToolDefinition) -> str:
     """Compute a deterministic SHA-256 digest of a tool's canonical definition."""
+    payload: dict[str, Any] = {
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.input_schema,
+    }
+    if tool.title:
+        payload["title"] = tool.title
+    if tool.output_schema:
+        payload["outputSchema"] = tool.output_schema
+    if tool.annotations:
+        payload["annotations"] = tool.annotations
     canonical = json.dumps(
-        {
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": tool.input_schema,
-        },
+        payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

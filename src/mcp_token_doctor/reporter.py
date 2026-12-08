@@ -57,6 +57,10 @@ _SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
         "MCP server runs an unpinned npx/uvx/pipx package vulnerable to silent supply-chain changes.",
         ("security", "mcp", "supply-chain"),
     ),
+    "SCHEMA_DRIFT": (
+        "MCP tool definition was added, removed, or mutated relative to the locked baseline (possible rug-pull).",
+        ("security", "mcp", "supply-chain", "rug-pull"),
+    ),
     "BLOAT_TOOL_TOKENS": (
         "Single MCP tool schema consumes excessive context-window tokens.",
         ("mcp", "token-efficiency"),

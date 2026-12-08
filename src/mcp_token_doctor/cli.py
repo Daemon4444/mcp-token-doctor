@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from mcp_token_doctor import __version__
-from mcp_token_doctor.analyzer import analyze_audit, compute_diff
+from mcp_token_doctor.analyzer import analyze_audit, build_drift_findings, compute_diff
 from mcp_token_doctor.client import inspect_server
 from mcp_token_doctor.demo import build_demo_entries
 from mcp_token_doctor.discovery import (
@@ -135,6 +135,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Write the formatted report to a file instead of stdout.",
+    )
+    parser.add_argument(
+        "--markdown-summary",
+        type=Path,
+        default=None,
+        help="Also write a Markdown summary report to a file (e.g. for CI job summaries alongside SARIF/JSON).",
     )
     parser.add_argument(
         "--ignore-rule",
@@ -291,10 +297,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                     exclude=exclude_servers,
                 )
             )
-        report = replace(
-            report,
-            diff=compute_diff(report, baseline, baseline_source=str(args.diff)),
-        )
+        diff = compute_diff(report, baseline, baseline_source=str(args.diff))
+        drift_findings = build_drift_findings(diff, ignored_rules=args.ignore_rule or ())
+        if drift_findings:
+            severity_rank = {"critical": 0, "warning": 1, "info": 2}
+            merged_findings = sorted(
+                [*report.findings, *drift_findings],
+                key=lambda item: (severity_rank[item.severity], item.server, item.code),
+            )
+            report = replace(report, diff=diff, findings=tuple(merged_findings))
+        else:
+            report = replace(report, diff=diff)
 
     if args.format == "json":
         rendered = render_json(report)
@@ -316,6 +329,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
     else:
         print(rendered)
+
+    if args.markdown_summary is not None:
+        summary_path = args.markdown_summary.expanduser()
+        try:
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_text = (
+                rendered if args.format == "markdown" else render_markdown(report, top_n=args.top)
+            )
+            summary_path.write_text(summary_text + "\n", encoding="utf-8")
+        except Exception as exc:
+            print(
+                f"Error writing markdown summary to {args.markdown_summary}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
 
     if args.fail_over is not None and report.total_tokens > args.fail_over:
         return 2

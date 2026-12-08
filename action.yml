@@ -41,6 +41,10 @@ inputs:
     description: "Optional file path to write the rendered report."
     required: false
     default: ""
+  step-summary:
+    description: "Append a Markdown audit summary to the GitHub Actions job summary ($GITHUB_STEP_SUMMARY)."
+    required: false
+    default: "false"
   ignore-rule:
     description: "Comma- or newline-separated diagnostic rule code(s) to suppress."
     required: false
@@ -92,6 +96,7 @@ runs:
         INPUT_EXCLUDE_SERVER: ${{ inputs.exclude-server }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
         INPUT_IGNORE_RULE: ${{ inputs.ignore-rule }}
         INPUT_CONTEXT_WINDOW: ${{ inputs.context-window }}
         INPUT_TOP: ${{ inputs.top }}
@@ -104,6 +109,7 @@ runs:
         import os
         import subprocess
         import sys
+        import tempfile
         from pathlib import Path
 
         def split_list(raw: str) -> list[str]:
@@ -158,7 +164,29 @@ runs:
         if is_true(os.environ.get("INPUT_FAIL_ON_CRITICAL", "")):
             cmd.append("--fail-on-critical")
 
-        proc = subprocess.run(cmd, env=env)
+        want_summary = is_true(os.environ.get("INPUT_STEP_SUMMARY", "")) and bool(
+            os.environ.get("GITHUB_STEP_SUMMARY")
+        )
+        summary_tmp: Path | None = None
+        if want_summary:
+            fd, tmp_name = tempfile.mkstemp(prefix="mcp-token-doctor-summary-", suffix=".md")
+            os.close(fd)
+            summary_tmp = Path(tmp_name)
+            cmd.extend(["--markdown-summary", str(summary_tmp)])
+
+        try:
+            proc = subprocess.run(cmd, env=env)
+            if summary_tmp is not None and summary_tmp.is_file():
+                summary_content = summary_tmp.read_text(encoding="utf-8")
+                if summary_content.strip():
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                        fh.write(summary_content)
+                        if not summary_content.endswith("\n"):
+                            fh.write("\n")
+        finally:
+            if summary_tmp is not None and summary_tmp.exists():
+                summary_tmp.unlink()
+
         if output_path and (gh_out := os.environ.get("GITHUB_OUTPUT")):
             with open(gh_out, "a", encoding="utf-8") as fh:
                 fh.write(f"report-path={output_path}\n")

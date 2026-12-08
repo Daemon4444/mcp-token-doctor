@@ -36,7 +36,7 @@ _SENSITIVE_KEY_RE = re.compile(
 )
 _ENV_PLACEHOLDER_RE = re.compile(
     r"^(?:(?:Bearer|Token|Basic)\s+)?"
-    r"(?:\$\{?[\w.:-]+\}?|env:[\w.-]+|op://\S+|<[^>]+>|your[_-]\S*|xxx+|changeme)$",
+    r"(?:\$\{?[\w.:-]+\}?|\{env:[\w.-]+\}|env:[\w.-]+|op://\S+|<[^>]+>|your[_-]\S*|xxx+|changeme)$",
     re.IGNORECASE,
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
@@ -424,6 +424,57 @@ def compute_diff(
     )
 
 
+def build_drift_findings(diff: AuditDiff, *, ignored_rules: Collection[str] = ()) -> list[Finding]:
+    """Emit ``SCHEMA_DRIFT`` findings for added, removed, or schema-mutated tools."""
+    ignored = frozenset(code.strip().upper() for code in ignored_rules if code.strip())
+    if "SCHEMA_DRIFT" in ignored:
+        return []
+
+    drift_findings: list[Finding] = []
+    for change in diff.changes:
+        if not change.schema_changed:
+            continue
+        if change.status == "added":
+            msg = (
+                f"Tool was added relative to baseline '{diff.baseline_source}' "
+                f"(+{change.after_tokens:,} tokens)."
+            )
+        elif change.status == "removed":
+            msg = (
+                f"Tool was removed relative to baseline '{diff.baseline_source}' "
+                f"(-{change.before_tokens:,} tokens)."
+            )
+        else:
+            hash_detail = (
+                f" ({change.before_hash[:8]} -> {change.after_hash[:8]})"
+                if change.before_hash and change.after_hash
+                else ""
+            )
+            delta_detail = (
+                "with 0 token delta (silent mutation)"
+                if change.delta_tokens == 0
+                else f"({change.delta_tokens:+,} tokens)"
+            )
+            msg = (
+                f"Tool definition hash changed relative to baseline '{diff.baseline_source}' "
+                f"{delta_detail}{hash_detail}."
+            )
+        drift_findings.append(
+            Finding(
+                code="SCHEMA_DRIFT",
+                severity="warning",
+                server=change.server,
+                tool=change.tool,
+                message=msg,
+                suggestion=(
+                    "Review the MCP server release/changelog for unexpected rug-pull tool changes "
+                    "before refreshing your lockfile."
+                ),
+            )
+        )
+    return drift_findings
+
+
 def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -664,8 +715,8 @@ def _detect_hardcoded_secret(key: str, value: str) -> str | None:
         if pattern.search(stripped):
             return label
     if _SENSITIVE_KEY_RE.search(key):
-        # Ignore obvious references like "$API_KEY", "env:FOO", or very short dummy values.
-        if stripped.startswith(("$", "env:", "op://")):
+        # Ignore obvious references like "$API_KEY", "{env:FOO}", "env:FOO", or short dummy values.
+        if stripped.startswith(("$", "env:", "{env:", "op://")):
             return None
         if len(stripped) >= 16:
             return "high-entropy value for sensitive key"
@@ -756,27 +807,34 @@ def _audit_tool(
 
 def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
     texts: list[tuple[str, str]] = []
+    if tool.title:
+        texts.append(("title", tool.title))
     if tool.description:
         texts.append(("description", tool.description))
+    ann_title = tool.annotations.get("title")
+    if isinstance(ann_title, str) and ann_title:
+        texts.append(("annotations.title", ann_title))
 
-    def _walk(node: Any) -> None:
+    def _walk(node: Any, *, prefix: str) -> None:
         if isinstance(node, dict):
             for field_name in ("description", "title", "default"):
                 val = node.get(field_name)
                 if isinstance(val, str) and val:
-                    texts.append((f"inputSchema {field_name}", val))
+                    texts.append((f"{prefix} {field_name}", val))
             examples = node.get("examples")
             if isinstance(examples, list):
                 for ex in examples:
                     if isinstance(ex, str) and ex:
-                        texts.append(("inputSchema examples", ex))
+                        texts.append((f"{prefix} examples", ex))
             for value in node.values():
-                _walk(value)
+                _walk(value, prefix=prefix)
         elif isinstance(node, list):
             for item in node:
-                _walk(item)
+                _walk(item, prefix=prefix)
 
-    _walk(tool.input_schema)
+    _walk(tool.input_schema, prefix="inputSchema")
+    if tool.output_schema:
+        _walk(tool.output_schema, prefix="outputSchema")
     return texts
 
 

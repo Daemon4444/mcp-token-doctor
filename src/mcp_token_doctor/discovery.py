@@ -154,7 +154,7 @@ def _parse_server_entry(
     name: str, entry: dict[str, Any], *, source_path: str, client: str
 ) -> ServerConfig:
     disabled = bool(entry.get("disabled", False)) or (entry.get("enabled") is False)
-    url = entry.get("url") or entry.get("serverUrl")
+    url = entry.get("url") or entry.get("serverUrl") or entry.get("httpUrl")
     raw_command = entry.get("command")
     raw_args = entry.get("args", [])
     extra_args: tuple[str, ...] = ()
@@ -253,16 +253,21 @@ def export_schema_snapshot(
     for cfg, tools, _latency_ms, error, static_only in entries:
         if cfg.disabled or error is not None or static_only:
             continue
-        servers_payload[cfg.name] = {
-            "tools": [
-                {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": tool.input_schema,
-                }
-                for tool in tools
-            ]
-        }
+        exported_tools: list[dict[str, Any]] = []
+        for tool in tools:
+            item: dict[str, Any] = {
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+            }
+            if tool.title:
+                item["title"] = tool.title
+            if tool.output_schema:
+                item["outputSchema"] = tool.output_schema
+            if tool.annotations:
+                item["annotations"] = tool.annotations
+            exported_tools.append(item)
+        servers_payload[cfg.name] = {"tools": exported_tools}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         json.dumps({"servers": servers_payload}, indent=2, ensure_ascii=False) + "\n",
@@ -312,11 +317,18 @@ def _parse_tools(items: list[Any]) -> list[ToolDefinition]:
         schema = item.get("inputSchema") or item.get("input_schema") or item.get("parameters") or {}
         if not isinstance(schema, dict):
             schema = {}
+        raw_output = item.get("outputSchema") or item.get("output_schema") or {}
+        output_schema = raw_output if isinstance(raw_output, dict) else {}
+        raw_annotations = item.get("annotations") or {}
+        annotations = raw_annotations if isinstance(raw_annotations, dict) else {}
         tools.append(
             ToolDefinition(
                 name=str(item["name"]),
                 description=str(item.get("description") or ""),
                 input_schema=schema,
+                title=str(item.get("title") or ""),
+                output_schema=output_schema,
+                annotations=annotations,
             )
         )
     return tools

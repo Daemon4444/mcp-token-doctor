@@ -211,6 +211,15 @@ class _StdioReader:
 def _drain_messages(buf: bytearray) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     while buf:
+        # Discard leading blank lines so Content-Length headers remain aligned.
+        leading = 0
+        while leading < len(buf) and buf[leading] in (10, 13):
+            leading += 1
+        if leading:
+            del buf[:leading]
+            if not buf:
+                break
+
         # Handle LSP-style Content-Length framing if emitted by a server.
         lower_prefix = bytes(buf[:32]).lower()
         if lower_prefix.startswith(b"content-length:"):
@@ -312,6 +321,11 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
             )
         if session_id:
             headers["Mcp-Session-Id"] = session_id
+        init_result = init_resp.get("result")
+        if isinstance(init_result, dict):
+            negotiated = init_result.get("protocolVersion")
+            if isinstance(negotiated, str) and negotiated.strip():
+                headers.setdefault("MCP-Protocol-Version", negotiated.strip())
 
         _post_notification(
             config.url,
@@ -361,6 +375,45 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
         )
 
 
+def _parse_sse_jsonrpc(raw: str) -> dict[str, Any]:
+    """Extract the first JSON-RPC response object from a Streamable HTTP SSE body."""
+    data_lines: list[str] = []
+
+    def _try_flush() -> dict[str, Any] | None:
+        if not data_lines:
+            return None
+        candidate = "\n".join(data_lines).strip()
+        data_lines.clear()
+        if not candidate:
+            return None
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+            return parsed
+        return None
+
+    for line in raw.splitlines():
+        if not line.strip():
+            found = _try_flush()
+            if found is not None:
+                return found
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            payload = line[5:]
+            if payload.startswith(" "):
+                payload = payload[1:]
+            data_lines.append(payload)
+
+    found = _try_flush()
+    if found is not None:
+        return found
+    raise ValueError("No JSON-RPC response found in SSE stream")
+
+
 def _post_jsonrpc(
     url: str,
     payload: dict[str, Any],
@@ -375,14 +428,7 @@ def _post_jsonrpc(
         raw = resp.read().decode("utf-8", errors="replace")
         content_type = (resp.headers.get("Content-Type") or "").lower()
         if "text/event-stream" in content_type:
-            for line in raw.splitlines():
-                if line.startswith("data:"):
-                    candidate = line[5:].strip()
-                    if candidate:
-                        parsed = json.loads(candidate)
-                        if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
-                            return session_id, parsed
-            raise ValueError("No JSON-RPC response found in SSE stream")
+            return session_id, _parse_sse_jsonrpc(raw)
         parsed = json.loads(raw)
         if not isinstance(parsed, dict):
             raise ValueError("Expected JSON-RPC object response")
@@ -417,11 +463,18 @@ def _extract_tools(result: dict[str, Any]) -> list[ToolDefinition]:
         schema = item.get("inputSchema") or item.get("input_schema") or {}
         if not isinstance(schema, dict):
             schema = {}
+        raw_output = item.get("outputSchema") or item.get("output_schema") or {}
+        output_schema = raw_output if isinstance(raw_output, dict) else {}
+        raw_annotations = item.get("annotations") or {}
+        annotations = raw_annotations if isinstance(raw_annotations, dict) else {}
         tools.append(
             ToolDefinition(
                 name=str(item["name"]),
                 description=str(item.get("description") or ""),
                 input_schema=schema,
+                title=str(item.get("title") or ""),
+                output_schema=output_schema,
+                annotations=annotations,
             )
         )
     return tools

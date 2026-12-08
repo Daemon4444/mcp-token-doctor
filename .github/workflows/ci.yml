@@ -54,6 +54,7 @@ jobs:
           server: "github,playwright"
           format: sarif
           output: demo-audit.sarif
+          step-summary: "true"
           ignore-rule: "UNPINNED_PACKAGE"
       - name: Verify action SARIF output
         run: |
