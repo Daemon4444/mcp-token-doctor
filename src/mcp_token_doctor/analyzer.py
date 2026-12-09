@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Collection
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from mcp_token_doctor.models import (
     AuditDiff,
@@ -30,6 +30,19 @@ _SECRET_VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Notion secret", re.compile(r"\b(?:secret|ntn)_[A-Za-z0-9]{20,}\b")),
+    ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    ("GitLab personal access token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    ("Stripe API key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),
+    ("Linear API key", re.compile(r"\blin_api_[A-Za-z0-9]{20,}\b")),
+    (
+        "JWT bearer token",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    ),
+)
+_URL_CREDENTIAL_RE = re.compile(
+    r"(?P<scheme>postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|https?)"
+    r"://[^/\s@]*:(?P<password>[^/\s@]+)@",
+    re.IGNORECASE,
 )
 _SENSITIVE_KEY_RE = re.compile(
     r"(token|secret|api[_-]?key|password|passwd|auth|bearer)", re.IGNORECASE
@@ -490,6 +503,36 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
                     suggestion="Switch the server URL to HTTPS to protect prompts, tool arguments, and headers.",
                 )
             )
+        url_secret_reason = _detect_url_credentials(config.url)
+        if url_secret_reason is not None:
+            findings.append(
+                Finding(
+                    code="HARDCODED_SECRET",
+                    severity="critical",
+                    server=config.name,
+                    message=(
+                        f"Possible {url_secret_reason} in server URL inside {config.source_path}."
+                    ),
+                    suggestion="Move credentials out of URLs and into runtime env vars or auth headers.",
+                )
+            )
+        else:
+            for qkey, qval in parse_qsl(parsed.query, keep_blank_values=False):
+                reason = _detect_hardcoded_secret(qkey, qval)
+                if reason is not None:
+                    findings.append(
+                        Finding(
+                            code="HARDCODED_SECRET",
+                            severity="critical",
+                            server=config.name,
+                            message=(
+                                f"Possible hardcoded secret in URL query param '{qkey}' ({reason}) "
+                                f"inside {config.source_path}."
+                            ),
+                            suggestion="Avoid embedding credentials in URL query strings; use auth headers or env vars.",
+                        )
+                    )
+                    break
 
     # Check env vars, headers, and CLI args for hardcoded secrets.
     for key, value in config.env.items():
@@ -519,18 +562,23 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
             )
 
     for arg in config.args:
+        arg_secret_label: str | None = None
         for label, pattern in _SECRET_VALUE_PATTERNS:
             if pattern.search(arg):
-                findings.append(
-                    Finding(
-                        code="HARDCODED_SECRET",
-                        severity="critical",
-                        server=config.name,
-                        message=f"Possible {label} passed in CLI args inside {config.source_path}.",
-                        suggestion="Move credentials out of CLI args (visible in ps) and into runtime env vars.",
-                    )
-                )
+                arg_secret_label = label
                 break
+        if arg_secret_label is None:
+            arg_secret_label = _detect_url_credentials(arg)
+        if arg_secret_label is not None:
+            findings.append(
+                Finding(
+                    code="HARDCODED_SECRET",
+                    severity="critical",
+                    server=config.name,
+                    message=f"Possible {arg_secret_label} passed in CLI args inside {config.source_path}.",
+                    suggestion="Move credentials out of CLI args (visible in ps) and into runtime env vars.",
+                )
+            )
 
     unpinned = _detect_unpinned_package(config)
     if unpinned is not None:
@@ -707,6 +755,19 @@ def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
     return None
 
 
+def _detect_url_credentials(text: str) -> str | None:
+    match = _URL_CREDENTIAL_RE.search(text)
+    if match is None:
+        return None
+    password = match.group("password").strip()
+    if not password or _ENV_PLACEHOLDER_RE.match(password):
+        return None
+    if password.startswith(("$", "env:", "{env:", "op://")):
+        return None
+    scheme = match.group("scheme").lower()
+    return f"embedded credentials in {scheme}:// URI"
+
+
 def _detect_hardcoded_secret(key: str, value: str) -> str | None:
     stripped = value.strip()
     if not stripped or _ENV_PLACEHOLDER_RE.match(stripped):
@@ -714,6 +775,9 @@ def _detect_hardcoded_secret(key: str, value: str) -> str | None:
     for label, pattern in _SECRET_VALUE_PATTERNS:
         if pattern.search(stripped):
             return label
+    url_creds = _detect_url_credentials(stripped)
+    if url_creds is not None:
+        return url_creds
     if _SENSITIVE_KEY_RE.search(key):
         # Ignore obvious references like "$API_KEY", "{env:FOO}", "env:FOO", or short dummy values.
         if stripped.startswith(("$", "env:", "{env:", "op://")):

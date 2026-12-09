@@ -13,6 +13,7 @@ from mcp_token_doctor.client import _drain_messages, inspect_server
 from mcp_token_doctor.discovery import (
     discover_configs,
     export_schema_snapshot,
+    load_config_file,
     load_schema_snapshot,
 )
 from mcp_token_doctor.models import ServerConfig, ToolDefinition, hash_tool_definition
@@ -351,3 +352,123 @@ def test_action_manifest_exposes_step_summary_input():
     content = action_file.read_text(encoding="utf-8")
     assert "step-summary:" in content
     assert "GITHUB_STEP_SUMMARY" in content
+
+
+def test_detects_db_uri_credentials_url_secrets_and_modern_provider_tokens(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "mcp.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "postgres-arg": {
+                        "command": "npx",
+                        "args": [
+                            "-y",
+                            "@modelcontextprotocol/server-postgres@0.6.2",
+                            "postgresql://admin:Sup3rS3cretPass@prod.db.internal:5432/app",
+                        ],
+                    },
+                    "postgres-env": {
+                        "command": "uvx",
+                        "args": ["mcp-postgres==1.0.0"],
+                        "env": {
+                            "DATABASE_URL": "mongodb+srv://svc:MyProdPass99@cluster.example.net/db",
+                            "SAFE_DB_URL": "postgresql://user:${DB_PASS}@localhost:5432/dev",
+                        },
+                    },
+                    "remote-basic": {
+                        "url": "https://svc:PlaintextPass123@mcp.example.com/sse",
+                    },
+                    "remote-query": {
+                        "url": "https://mcp.example.com/sse?api_key=hf_abcdefghijklmnopqrstuvwx",
+                    },
+                    "provider-keys": {
+                        "command": "uvx",
+                        "args": ["demo-mcp==1.0.0"],
+                        "env": {
+                            "GL": "glpat-abcdef1234567890abcd",
+                            "ST": "sk_live_1234567890abcdef",
+                            "LN": "lin_api_1234567890abcdefghij",
+                            "JW": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890",
+                        },
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    servers = load_config_file(cfg_file, client="Custom")
+    report = analyze_audit([(cfg, [], None, None, True) for cfg in servers])
+    secrets = [f for f in report.findings if f.code == "HARDCODED_SECRET"]
+
+    assert any(f.server == "postgres-arg" and "postgresql://" in f.message for f in secrets)
+    assert any(f.server == "postgres-env" and "DATABASE_URL" in f.message for f in secrets)
+    assert not any("SAFE_DB_URL" in f.message for f in secrets)
+    assert any(f.server == "remote-basic" and "https://" in f.message for f in secrets)
+    assert any(f.server == "remote-query" and "query param 'api_key'" in f.message for f in secrets)
+    provider_msgs = [f.message for f in secrets if f.server == "provider-keys"]
+    assert len(provider_msgs) == 4
+
+
+def test_zed_context_servers_kiro_discovery_and_claude_multi_project_dedup(tmp_path: Path) -> None:
+    zed_cfg = tmp_path / ".config" / "zed" / "settings.json"
+    zed_cfg.parent.mkdir(parents=True)
+    zed_cfg.write_text(
+        json.dumps(
+            {
+                "context_servers": {
+                    "github-zed": {
+                        "command": {
+                            "path": "npx",
+                            "args": ["-y", "@modelcontextprotocol/server-github"],
+                            "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"},
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    kiro_cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
+    kiro_cfg.parent.mkdir(parents=True)
+    kiro_cfg.write_text(
+        json.dumps({"mcpServers": {"kiro-docs": {"url": "https://docs.example.com/mcp"}}}),
+        encoding="utf-8",
+    )
+
+    claude_cfg = tmp_path / ".claude.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {"postgres": {"command": "uvx", "args": ["pg-mcp==1.0.0"]}},
+                "projects": {
+                    "/work/app-a": {
+                        "mcpServers": {"postgres": {"command": "uvx", "args": ["pg-mcp==1.0.0"]}}
+                    },
+                    "/work/app-b": {
+                        "mcpServers": {"postgres": {"command": "uvx", "args": ["pg-mcp==1.0.0"]}}
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    servers, warnings = discover_configs(cwd=tmp_path / "empty", home=tmp_path)
+    assert warnings == []
+    by_name = {cfg.name: cfg for cfg in servers}
+
+    assert "github-zed" in by_name
+    assert by_name["github-zed"].command == "npx"
+    assert by_name["github-zed"].args == ("-y", "@modelcontextprotocol/server-github")
+    assert by_name["github-zed"].env == {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}
+
+    assert "kiro-docs" in by_name
+    assert by_name["kiro-docs"].transport == "http"
+
+    # All three Claude Code postgres configs are preserved instead of silently dropped.
+    assert "postgres" in by_name
+    assert "postgres (app-a)" in by_name
+    assert "postgres (app-b)" in by_name

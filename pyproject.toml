@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-token-doctor"
-version = "0.4.3"
+version = "0.4.4"
 description = "Diagnose MCP server context token bloat, tool poisoning, rug-pull schema drift, startup latency, and config secret leaks from your terminal or CI."
 readme = "README.md"
 license = "MIT"

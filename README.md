@@ -21,7 +21,7 @@ Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Cl
 `mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & schema-integrity report in seconds.
 
 - **Zero runtime dependencies & cross-platform** — pure Python 3.10+ stdlib on macOS, Linux, and Windows (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
-- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml`), and OpenCode (`opencode.json`, including `{env:VAR}` placeholders).
+- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml`), OpenCode (`opencode.json`, including `{env:VAR}` placeholders), Zed (`context_servers`), and Kiro (`~/.kiro/settings/mcp.json`).
 - **Live, static, filtered & offline modes** — inspect real `stdio` / Streamable `http` (SSE & `MCP-Protocol-Version`) MCP servers, scope runs (and `--diff` baselines) with `--server` / `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
 - **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256, including MCP 2025 `title` / `annotations` / `outputSchema`) to catch even 0-token-delta mutations as `SCHEMA_DRIFT` findings (exported into SARIF 2.1.0 & gated via `--diff lock.json --fail-on-drift`), suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output` and `--markdown-summary`, and ships a ready-to-use **GitHub Action** with optional `$GITHUB_STEP_SUMMARY`.
 
@@ -58,7 +58,7 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 | Code | Severity | What it catches |
 | --- | --- | --- |
 | `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), invisible Unicode tag / BiDi / zero-width smuggling, cross-tool hijacking directives, stealth directives, or credential-path exfiltration lures inside tool `description`, `title`, `annotations.title`, and `inputSchema`/`outputSchema` `description`/`title`/`default`/`examples` |
-| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, etc.) stored in `env`, `headers`, or CLI `args` |
+| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, JWTs) and embedded DB/HTTP URI passwords stored in `env`, `headers`, `url`, or CLI `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
@@ -79,7 +79,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.3
+  uses: Daemon4444/mcp-token-doctor@v0.4.4
   with:
     config: .mcp.json
     static-only: "true"

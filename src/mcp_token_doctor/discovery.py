@@ -74,6 +74,10 @@ def default_config_candidates(
             ("Codex CLI", home_dir / ".codex" / "config.toml"),
             ("OpenCode", home_dir / ".config" / "opencode" / "opencode.json"),
             ("OpenCode (Project)", work_dir / "opencode.json"),
+            ("Zed", home_dir / ".config" / "zed" / "settings.json"),
+            ("Zed (Project)", work_dir / ".zed" / "settings.json"),
+            ("Kiro", home_dir / ".kiro" / "settings" / "mcp.json"),
+            ("Kiro (Project)", work_dir / ".kiro" / "settings" / "mcp.json"),
         ]
     )
     return candidates
@@ -126,27 +130,40 @@ def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig
     if not isinstance(raw, dict):
         raise ValueError("Expected top-level config object")
 
-    server_maps: list[dict[str, Any]] = []
-    for key in ("mcpServers", "mcp_servers", "servers", "mcp"):
+    server_maps: list[tuple[str | None, dict[str, Any]]] = []
+    for key in ("mcpServers", "mcp_servers", "servers", "mcp", "context_servers"):
         section = raw.get(key)
         if isinstance(section, dict):
-            server_maps.append(section)
+            server_maps.append((None, section))
 
     # Claude Code (~/.claude.json) can also store project-scoped mcpServers under "projects".
     projects = raw.get("projects")
     if isinstance(projects, dict):
-        for project_cfg in projects.values():
+        for project_path, project_cfg in projects.items():
             if isinstance(project_cfg, dict) and isinstance(project_cfg.get("mcpServers"), dict):
-                server_maps.append(project_cfg["mcpServers"])
+                project_label = Path(str(project_path)).name or str(project_path)
+                server_maps.append((project_label, project_cfg["mcpServers"]))
 
     configs: list[ServerConfig] = []
     seen_names: set[str] = set()
-    for mapping in server_maps:
+    for scope_label, mapping in server_maps:
         for name, entry in mapping.items():
-            if not isinstance(entry, dict) or name in seen_names:
+            if not isinstance(entry, dict):
                 continue
-            seen_names.add(name)
-            configs.append(_parse_server_entry(name, entry, source_path=str(path), client=client))
+            resolved_name = str(name)
+            if resolved_name in seen_names:
+                if scope_label is None:
+                    continue
+                candidate = f"{resolved_name} ({scope_label})"
+                suffix = 2
+                while candidate in seen_names:
+                    candidate = f"{resolved_name} ({scope_label} #{suffix})"
+                    suffix += 1
+                resolved_name = candidate
+            seen_names.add(resolved_name)
+            configs.append(
+                _parse_server_entry(resolved_name, entry, source_path=str(path), client=client)
+            )
     return configs
 
 
@@ -158,8 +175,20 @@ def _parse_server_entry(
     raw_command = entry.get("command")
     raw_args = entry.get("args", [])
     extra_args: tuple[str, ...] = ()
+    nested_env: dict[str, Any] = {}
     command: str | None = None
-    if isinstance(raw_command, list):
+    if isinstance(raw_command, dict):
+        # Zed context_servers format: {"command": {"path": "...", "args": [...], "env": {...}}}
+        cmd_path = raw_command.get("path") or raw_command.get("command")
+        if cmd_path is not None:
+            command = str(cmd_path)
+        cmd_args = raw_command.get("args")
+        if isinstance(cmd_args, list):
+            extra_args = tuple(str(a) for a in cmd_args)
+        cmd_env = raw_command.get("env")
+        if isinstance(cmd_env, dict):
+            nested_env = cmd_env
+    elif isinstance(raw_command, list):
         cmd_parts = [str(part) for part in raw_command if str(part)]
         if cmd_parts:
             command = cmd_parts[0]
@@ -168,7 +197,10 @@ def _parse_server_entry(
         command = str(raw_command)
     args = extra_args + (tuple(str(a) for a in raw_args) if isinstance(raw_args, list) else ())
     raw_env = entry.get("env") or entry.get("environment") or {}
-    env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+    merged_env: dict[str, str] = {str(k): str(v) for k, v in nested_env.items()}
+    if isinstance(raw_env, dict):
+        merged_env.update({str(k): str(v) for k, v in raw_env.items()})
+    env = merged_env
     raw_headers = entry.get("headers") or entry.get("http_headers") or {}
     headers = (
         {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
