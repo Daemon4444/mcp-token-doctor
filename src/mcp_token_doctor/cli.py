@@ -53,6 +53,23 @@ def _filter_servers(
     return filtered
 
 
+def _filter_clients(
+    items: list[_T],
+    *,
+    client_of,
+    include_clients: Collection[str],
+) -> list[_T]:
+    client_needles = tuple(name.strip().lower() for name in include_clients if name.strip())
+    if not client_needles:
+        return items
+    filtered: list[_T] = []
+    for item in items:
+        client_name = client_of(item).strip().lower()
+        if any(needle in client_name for needle in client_needles):
+            filtered.append(item)
+    return filtered
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-token-doctor",
@@ -92,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--static-only",
         action="store_true",
         help="Audit config files for secrets, insecure URLs, and unpinned packages without starting MCP servers.",
+    )
+    parser.add_argument(
+        "--client",
+        action="append",
+        metavar="NAME",
+        help="Audit only matching MCP client name(s) (repeatable, case-insensitive substring, e.g. claude, cursor).",
     )
     parser.add_argument(
         "--server",
@@ -200,19 +223,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fail_on_drift and args.diff is None:
         parser.error("--fail-on-drift requires --diff <baseline.json>")
 
+    include_clients = args.client or ()
     include_servers = args.server or ()
     exclude_servers = args.exclude_server or ()
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]] = []
 
     if args.demo:
-        entries = _filter_servers(
+        entries = _filter_clients(
             build_demo_entries(),
+            client_of=lambda item: item[0].client,
+            include_clients=include_clients,
+        )
+        entries = _filter_servers(
+            entries,
             name_of=lambda item: item[0].name,
             include=include_servers,
             exclude=exclude_servers,
         )
         if not entries:
-            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
+            print(
+                "No MCP servers matched the --client/--server/--exclude-server filter.",
+                file=sys.stderr,
+            )
             return 1
     elif args.schema_file is not None:
         try:
@@ -220,6 +252,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as exc:
             print(f"Error loading schema file {args.schema_file}: {exc}", file=sys.stderr)
             return 1
+        snapshots = _filter_clients(
+            snapshots,
+            client_of=lambda item: item[0].client,
+            include_clients=include_clients,
+        )
         snapshots = _filter_servers(
             snapshots,
             name_of=lambda item: item[0].name,
@@ -227,7 +264,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             exclude=exclude_servers,
         )
         if not snapshots:
-            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
+            print(
+                "No MCP servers matched the --client/--server/--exclude-server filter.",
+                file=sys.stderr,
+            )
             return 1
         entries = [(cfg, tools, None, None, False) for cfg, tools in snapshots]
     else:
@@ -242,6 +282,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
 
+        servers = _filter_clients(
+            servers,
+            client_of=lambda cfg: cfg.client,
+            include_clients=include_clients,
+        )
         servers = _filter_servers(
             servers,
             name_of=lambda cfg: cfg.name,
@@ -249,7 +294,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             exclude=exclude_servers,
         )
         if not servers:
-            print("No MCP servers matched the --server/--exclude-server filter.", file=sys.stderr)
+            print(
+                "No MCP servers matched the --client/--server/--exclude-server filter.",
+                file=sys.stderr,
+            )
             return 1
 
         if args.static_only:

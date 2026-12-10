@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, hiding prompt-injection directives, mutating tool schemas (rug-pulls), running unpinned packages, or leaking hardcoded secrets — in one zero-dependency CLI command or GitHub Action.**
+> **Find out which MCP servers are silently eating your LLM context window, slowing down startup, hiding prompt-injection directives, mutating tool schemas (rug-pulls), running unpinned packages/Docker images, or leaking hardcoded secrets — in one zero-dependency CLI command or GitHub Action.**
 
 [English](README.md) · [简体中文](README_zh.md)
 
@@ -16,13 +16,13 @@
 
 ## Why?
 
-Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, **Codex CLI**, or **OpenCode** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx` packages, or pulls in silently mutated / poisoned tool descriptions.
+Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Claude Desktop**, **VS Code**, **Gemini CLI**, **Codex CLI**, or **OpenCode** feels great — until every single turn secretly burns **10,000–30,000+ input tokens** on bloated JSON tool schemas, degrades tool-calling accuracy, exposes raw API keys in `.mcp.json`, executes unpinned `npx`/`uvx`/`docker run` packages, or pulls in silently mutated / poisoned tool descriptions.
 
 `mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & schema-integrity report in seconds.
 
 - **Zero runtime dependencies & cross-platform** — pure Python 3.10+ stdlib on macOS, Linux, and Windows (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
 - **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml`), OpenCode (`opencode.json`, including `{env:VAR}` placeholders), Zed (`context_servers`), and Kiro (`~/.kiro/settings/mcp.json`).
-- **Live, static, filtered & offline modes** — inspect real `stdio` / Streamable `http` (SSE & `MCP-Protocol-Version`) MCP servers, scope runs (and `--diff` baselines) with `--server` / `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
+- **Live, static, filtered & offline modes** — inspect real `stdio` / Streamable `http` (streaming SSE & `MCP-Protocol-Version`) MCP servers, scope runs with `--client`, `--server`, and `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
 - **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256, including MCP 2025 `title` / `annotations` / `outputSchema`) to catch even 0-token-delta mutations as `SCHEMA_DRIFT` findings (exported into SARIF 2.1.0 & gated via `--diff lock.json --fail-on-drift`), suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output` and `--markdown-summary`, and ships a ready-to-use **GitHub Action** with optional `$GITHUB_STEP_SUMMARY`.
 
 ---
@@ -35,8 +35,9 @@ Run directly with [`uvx`](https://docs.astral.sh/uv/) (no installation required)
 # Instant preview with a realistic multi-server dataset
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --demo
 
-# Auto-discover and audit your local MCP configs (or focus on specific servers)
+# Auto-discover and audit your local MCP configs (or focus on one client/server)
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor
+uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --client claude
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --server github --server postgres
 
 # Static security & hygiene check only (does not start any MCP server)
@@ -58,16 +59,16 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 | Code | Severity | What it catches |
 | --- | --- | --- |
 | `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), invisible Unicode tag / BiDi / zero-width smuggling, cross-tool hijacking directives, stealth directives, or credential-path exfiltration lures inside tool `description`, `title`, `annotations.title`, and `inputSchema`/`outputSchema` `description`/`title`/`default`/`examples` |
-| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, JWTs) and embedded DB/HTTP URI passwords stored in `env`, `headers`, `url`, or CLI `args` |
+| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, JWTs), embedded DB/HTTP URI passwords, and inline CLI flag / Docker `-e KEY=VAL` secrets stored in `env`, `headers`, `url`, or `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` invoked without a pinned package version (supply-chain / rug-pull risk) |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` packages or `docker run` / `podman run` container images invoked without a pinned version or digest (supply-chain / rug-pull risk) |
 | `BLOAT_DESCRIPTION` | `warning` | Tool description longer than 350 characters |
 | `DEEP_SCHEMA_NESTING` | `warning` | Input JSON Schema nested 5+ levels deep |
 | `TOO_MANY_TOOLS` | `warning` | Single server exposing > 20 tools |
 | `TOTAL_TOOL_OVERLOAD` | `warning` | Workspace exposing > 40 active tools across all servers |
-| `DUPLICATE_TOOL_NAME` | `warning` | Same tool name advertised by multiple MCP servers |
+| `DUPLICATE_TOOL_NAME` | `warning` | Same tool name advertised by multiple MCP servers within the same client scope |
 | `SLOW_STARTUP` | `warning` | Server `initialize` + `tools/list` taking > 3 seconds |
 | `MISSING_DESCRIPTION` | `info` | Tool missing a description (hurts LLM tool selection) |
 
@@ -79,7 +80,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.4
+  uses: Daemon4444/mcp-token-doctor@v0.4.5
   with:
     config: .mcp.json
     static-only: "true"

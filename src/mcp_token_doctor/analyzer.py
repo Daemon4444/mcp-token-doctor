@@ -117,6 +117,14 @@ TOTAL_TOOLS_WARN = 40
 LATENCY_WARN_MS = 3000.0
 
 
+def _client_scope(client: str) -> str:
+    """Normalize client labels so user/project configs of one IDE share a runtime scope."""
+    for suffix in (" (Project)", " (User)"):
+        if client.endswith(suffix):
+            return client[: -len(suffix)]
+    return client
+
+
 def analyze_audit(
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]],
     *,
@@ -132,7 +140,7 @@ def analyze_audit(
     ignored = frozenset(code.strip().upper() for code in ignored_rules if code.strip())
     findings: list[Finding] = []
     server_reports: list[ServerReport] = []
-    tool_owners: dict[str, list[str]] = defaultdict(list)
+    tool_owners: dict[tuple[str, str], list[str]] = defaultdict(list)
 
     def _add_finding(finding: Finding) -> None:
         if finding.code not in ignored:
@@ -205,9 +213,10 @@ def analyze_audit(
 
         tool_reports: list[ToolReport] = []
         server_findings_start = len(findings)
+        client_scope = _client_scope(config.client)
 
         for tool in tools:
-            tool_owners[tool.name].append(config.name)
+            tool_owners[(client_scope, tool.name)].append(config.name)
             tokens, schema_chars = token_counter.count_tool(tool)
             depth = _json_schema_depth(tool.input_schema)
             param_count = _parameter_count(tool.input_schema)
@@ -279,15 +288,21 @@ def analyze_audit(
             )
         )
 
-    for tool_name, owners in sorted(tool_owners.items()):
+    for (client_scope, tool_name), owners in sorted(tool_owners.items()):
         if len(owners) > 1:
+            scope_suffix = (
+                "" if client_scope in {"Custom", "Schema Snapshot"} else f" in {client_scope}"
+            )
             _add_finding(
                 Finding(
                     code="DUPLICATE_TOOL_NAME",
                     severity="warning",
                     server=", ".join(owners),
                     tool=tool_name,
-                    message=f"Tool '{tool_name}' is defined by multiple servers: {', '.join(owners)}.",
+                    message=(
+                        f"Tool '{tool_name}' is defined by multiple servers{scope_suffix}: "
+                        f"{', '.join(owners)}."
+                    ),
                     suggestion="Namespace tool names or disable overlapping servers to prevent routing ambiguity.",
                 )
             )
@@ -561,7 +576,130 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
                 )
             )
 
-    for arg in config.args:
+    findings.extend(_audit_cli_arg_secrets(config))
+
+    unpinned = _detect_unpinned_package(config)
+    if unpinned is not None:
+        runner, package_spec = unpinned
+        pin_example = _format_pin_example(runner, package_spec)
+        noun = "container image" if runner in {"docker run", "podman run"} else "package"
+        findings.append(
+            Finding(
+                code="UNPINNED_PACKAGE",
+                severity="warning",
+                server=config.name,
+                message=(
+                    f"Launches unpinned {noun} '{package_spec}' via {runner} "
+                    f"inside {config.source_path}."
+                ),
+                suggestion=(
+                    f"Pin an explicit version (e.g. '{pin_example}') to prevent silent rug-pull "
+                    "tool-definition changes and reduce cold-start resolution latency."
+                ),
+            )
+        )
+
+    return findings
+
+
+def _audit_cli_arg_secrets(config: ServerConfig) -> list[Finding]:
+    findings: list[Finding] = []
+    args = config.args
+    i = 0
+    while i < len(args):
+        arg = args[i]
+
+        # Docker/Podman style: -e KEY=VALUE / --env KEY=VALUE
+        if arg in {"-e", "--env"} and i + 1 < len(args):
+            pair = args[i + 1]
+            if "=" in pair:
+                env_key, env_val = pair.split("=", 1)
+                reason = _detect_hardcoded_secret(env_key, env_val)
+                if reason is not None:
+                    findings.append(
+                        Finding(
+                            code="HARDCODED_SECRET",
+                            severity="critical",
+                            server=config.name,
+                            message=(
+                                f"Possible hardcoded secret in CLI env '{env_key}' ({reason}) "
+                                f"inside {config.source_path}."
+                            ),
+                            suggestion=(
+                                "Pass env variable names without inline values (e.g. '-e KEY') "
+                                "or inject credentials via runtime env vars."
+                            ),
+                        )
+                    )
+                i += 2
+                continue
+        if arg.startswith("--env=") and "=" in arg[6:]:
+            env_key, env_val = arg[6:].split("=", 1)
+            reason = _detect_hardcoded_secret(env_key, env_val)
+            if reason is not None:
+                findings.append(
+                    Finding(
+                        code="HARDCODED_SECRET",
+                        severity="critical",
+                        server=config.name,
+                        message=(
+                            f"Possible hardcoded secret in CLI env '{env_key}' ({reason}) "
+                            f"inside {config.source_path}."
+                        ),
+                        suggestion=(
+                            "Pass env variable names without inline values (e.g. '-e KEY') "
+                            "or inject credentials via runtime env vars."
+                        ),
+                    )
+                )
+            i += 1
+            continue
+
+        # Flag with inline value: --api-key=secret / --token=secret
+        if arg.startswith("-") and "=" in arg:
+            flag_name, flag_val = arg.split("=", 1)
+            reason = _detect_hardcoded_secret(flag_name.lstrip("-"), flag_val)
+            if reason is not None:
+                findings.append(
+                    Finding(
+                        code="HARDCODED_SECRET",
+                        severity="critical",
+                        server=config.name,
+                        message=(
+                            f"Possible hardcoded secret in CLI flag '{flag_name}' ({reason}) "
+                            f"inside {config.source_path}."
+                        ),
+                        suggestion="Move credentials out of CLI args (visible in ps) and into runtime env vars.",
+                    )
+                )
+                i += 1
+                continue
+
+        # Flag followed by separate value: --api-key secret / --token secret
+        if (
+            arg.startswith("--")
+            and "=" not in arg
+            and _SENSITIVE_KEY_RE.search(arg.lstrip("-"))
+            and i + 1 < len(args)
+            and not args[i + 1].startswith("-")
+        ):
+            reason = _detect_hardcoded_secret(arg.lstrip("-"), args[i + 1])
+            if reason is not None:
+                findings.append(
+                    Finding(
+                        code="HARDCODED_SECRET",
+                        severity="critical",
+                        server=config.name,
+                        message=(
+                            f"Possible hardcoded secret in CLI flag '{arg}' ({reason}) "
+                            f"inside {config.source_path}."
+                        ),
+                        suggestion="Move credentials out of CLI args (visible in ps) and into runtime env vars.",
+                    )
+                )
+                i += 2
+                continue
+
         arg_secret_label: str | None = None
         for label, pattern in _SECRET_VALUE_PATTERNS:
             if pattern.search(arg):
@@ -579,35 +717,14 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
                     suggestion="Move credentials out of CLI args (visible in ps) and into runtime env vars.",
                 )
             )
-
-    unpinned = _detect_unpinned_package(config)
-    if unpinned is not None:
-        runner, package_spec = unpinned
-        pin_example = (
-            f"{package_spec}==<version>"
-            if runner in {"uvx", "uv tool run", "pipx run"}
-            else f"{package_spec}@<version>"
-        )
-        findings.append(
-            Finding(
-                code="UNPINNED_PACKAGE",
-                severity="warning",
-                server=config.name,
-                message=(
-                    f"Launches unpinned package '{package_spec}' via {runner} "
-                    f"inside {config.source_path}."
-                ),
-                suggestion=(
-                    f"Pin an explicit version (e.g. '{pin_example}') to prevent silent rug-pull "
-                    "tool-definition changes and reduce cold-start resolution latency."
-                ),
-            )
-        )
-
+        i += 1
     return findings
 
 
 _JS_UNPINNED_TAGS = frozenset({"", "latest", "next", "canary", "beta", "alpha", "nightly", "dev"})
+_DOCKER_UNPINNED_TAGS = frozenset(
+    {"", "latest", "main", "master", "dev", "nightly", "edge", "canary", "beta", "alpha"}
+)
 _JS_VALUE_FLAGS = frozenset(
     {"-c", "--call", "--shell", "--prefix", "--userconfig", "--cache", "--registry"}
 )
@@ -627,6 +744,90 @@ _PY_VALUE_FLAGS = frozenset(
         "--config-file",
     }
 )
+_DOCKER_VALUE_FLAGS = frozenset(
+    {
+        "-e",
+        "--env",
+        "--env-file",
+        "-v",
+        "--volume",
+        "--mount",
+        "-p",
+        "--publish",
+        "-u",
+        "--user",
+        "-w",
+        "--workdir",
+        "--name",
+        "--network",
+        "--net",
+        "--platform",
+        "--entrypoint",
+        "-l",
+        "--label",
+        "--label-file",
+        "-h",
+        "--hostname",
+        "--add-host",
+        "-m",
+        "--memory",
+        "--cpus",
+        "--pull",
+        "--restart",
+        "--cap-add",
+        "--cap-drop",
+        "--security-opt",
+        "--userns",
+        "--pid",
+        "--ipc",
+        "--uts",
+        "--gpus",
+        "--device",
+        "--ulimit",
+        "--log-driver",
+        "--log-opt",
+        "--tmpfs",
+        "--volumes-from",
+        "--cidfile",
+        "--cgroup-parent",
+        "--stop-signal",
+        "--stop-timeout",
+        "--dns",
+        "--dns-search",
+        "--mac-address",
+        "--runtime",
+        "--shm-size",
+    }
+)
+
+
+def _format_pin_example(runner: str, package_spec: str) -> str:
+    if runner in {"docker run", "podman run"}:
+        if "/" in package_spec:
+            prefix, last = package_spec.rsplit("/", 1)
+            base = f"{prefix}/{last.split(':', 1)[0]}"
+        else:
+            base = package_spec.split(":", 1)[0]
+        return f"{base}:<version>"
+    if runner in {"uvx", "uv tool run", "pipx run"}:
+        if package_spec.startswith(("git+", "http://", "https://")):
+            base = (
+                package_spec.split("@", 1)[0]
+                if "@" in urlparse(package_spec).path
+                else package_spec
+            )
+            return f"{base}@<commit-sha>"
+        base = package_spec.rsplit("@", 1)[0] if "@" in package_spec else package_spec
+        return f"{base}==<version>"
+    if package_spec.startswith(("http://", "https://", "git+", "github:", "gitlab:", "bitbucket:")):
+        base = package_spec.split("#", 1)[0]
+        return f"{base}#<commit-sha>"
+    if package_spec.startswith("@") and "/" in package_spec:
+        scope, rest = package_spec.split("/", 1)
+        base = f"{scope}/{rest.split('@', 1)[0]}"
+    else:
+        base = package_spec.split("@", 1)[0]
+    return f"{base}@<version>"
 
 
 def _is_local_path_spec(spec: str) -> bool:
@@ -672,6 +873,18 @@ def _is_py_package_pinned(spec: str) -> bool:
     return False
 
 
+def _is_docker_image_pinned(image: str) -> bool:
+    lower = image.lower()
+    if "@sha256:" in lower or "@sha512:" in lower:
+        digest = image.rsplit(":", 1)[1].strip()
+        return bool(digest)
+    last_segment = image.rsplit("/", 1)[-1]
+    if ":" not in last_segment:
+        return False
+    tag = last_segment.rsplit(":", 1)[1].strip().lower()
+    return tag not in _DOCKER_UNPINNED_TAGS
+
+
 def _extract_js_package(args: tuple[str, ...]) -> str | None:
     i = 0
     while i < len(args):
@@ -703,6 +916,22 @@ def _extract_py_package(args: tuple[str, ...]) -> str | None:
         if arg.startswith(("--from=", "--spec=")):
             return arg.split("=", 1)[1] or None
         if arg in _PY_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
+def _extract_docker_image(args: tuple[str, ...]) -> str | None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg in _DOCKER_VALUE_FLAGS:
             i += 2
             continue
         if arg.startswith("-"):
@@ -751,6 +980,17 @@ def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
         pkg = _extract_py_package(args[1:])
         if pkg and not _is_py_package_pinned(pkg):
             return "pipx run", pkg
+        return None
+    if cmd in {"docker", "podman"}:
+        run_args: tuple[str, ...] | None = None
+        if args[:1] == ("run",):
+            run_args = args[1:]
+        elif args[:2] == ("container", "run"):
+            run_args = args[2:]
+        if run_args is not None:
+            image = _extract_docker_image(run_args)
+            if image and not _is_docker_image_pinned(image):
+                return f"{cmd} run", image
         return None
     return None
 

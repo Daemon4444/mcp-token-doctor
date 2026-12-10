@@ -169,8 +169,8 @@ def build_demo_entries() -> list[
 
     docs_cfg = ServerConfig(
         name="internal-docs",
-        source_path="./.mcp.json",
-        client="Claude Code (Project)",
+        source_path="./.cursor/mcp.json",
+        client="Cursor (Project)",
         transport="http",
         url="http://mcp.internal.example.com/sse",
     )

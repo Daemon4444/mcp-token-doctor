@@ -472,3 +472,327 @@ def test_zed_context_servers_kiro_discovery_and_claude_multi_project_dedup(tmp_p
     assert "postgres" in by_name
     assert "postgres (app-a)" in by_name
     assert "postgres (app-b)" in by_name
+
+
+def test_unpinned_docker_images_and_clean_pin_suggestions() -> None:
+    configs = [
+        ServerConfig(
+            name="docker-untagged",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=("run", "-i", "--rm", "-e", "GITHUB_TOKEN", "mcp/github"),
+        ),
+        ServerConfig(
+            name="docker-latest",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=("run", "--rm", "ghcr.io/github/github-mcp-server:latest"),
+        ),
+        ServerConfig(
+            name="podman-registry-port",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="podman",
+            args=("container", "run", "--rm", "localhost:5000/mcp/server"),
+        ),
+        ServerConfig(
+            name="docker-pinned-tag",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=("run", "-i", "--rm", "ghcr.io/github/github-mcp-server:v0.4.0"),
+        ),
+        ServerConfig(
+            name="docker-pinned-digest",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=("run", "-i", "--rm", "mcp/github@sha256:abcdef1234567890"),
+        ),
+        ServerConfig(
+            name="npx-latest",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="npx",
+            args=("-y", "@playwright/mcp@latest"),
+        ),
+    ]
+
+    report = analyze_audit([(cfg, [], None, None, True) for cfg in configs])
+    unpinned = {f.server: f for f in report.findings if f.code == "UNPINNED_PACKAGE"}
+
+    assert set(unpinned) == {
+        "docker-untagged",
+        "docker-latest",
+        "podman-registry-port",
+        "npx-latest",
+    }
+    assert "mcp/github:<version>" in unpinned["docker-untagged"].suggestion
+    assert "ghcr.io/github/github-mcp-server:<version>" in unpinned["docker-latest"].suggestion
+    assert ":latest:" not in unpinned["docker-latest"].suggestion
+    assert "localhost:5000/mcp/server:<version>" in unpinned["podman-registry-port"].suggestion
+    assert "@playwright/mcp@<version>" in unpinned["npx-latest"].suggestion
+    assert "@latest@" not in unpinned["npx-latest"].suggestion
+
+
+def test_cli_flag_and_docker_env_arg_secrets() -> None:
+    configs = [
+        ServerConfig(
+            name="docker-inline-secret",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=(
+                "run",
+                "-i",
+                "--rm",
+                "-e",
+                "GITHUB_TOKEN=opaque_secret_token_value_123456",
+                "mcp/github:1.0.0",
+            ),
+        ),
+        ServerConfig(
+            name="docker-eq-secret",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=(
+                "run",
+                "--rm",
+                "--env=API_KEY=another_opaque_secret_value_9999",
+                "mcp/github:1.0.0",
+            ),
+        ),
+        ServerConfig(
+            name="docker-safe-passthrough",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="docker",
+            args=("run", "-i", "--rm", "-e", "GITHUB_TOKEN", "mcp/github:1.0.0"),
+        ),
+        ServerConfig(
+            name="cli-flag-eq",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="node",
+            args=("server.js", "--api-key=super_secret_opaque_key_987654321"),
+        ),
+        ServerConfig(
+            name="cli-flag-pair",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="node",
+            args=("server.js", "--token", "super_secret_opaque_token_987654321"),
+        ),
+        ServerConfig(
+            name="cli-flag-safe",
+            source_path=".mcp.json",
+            client="Claude Code",
+            transport="stdio",
+            command="node",
+            args=("server.js", "--api-key", "${MY_API_KEY}", "--token=<your-token>"),
+        ),
+    ]
+
+    report = analyze_audit([(cfg, [], None, None, True) for cfg in configs])
+    secrets = [f for f in report.findings if f.code == "HARDCODED_SECRET"]
+    by_server = [f.server for f in secrets]
+
+    assert sorted(by_server) == [
+        "cli-flag-eq",
+        "cli-flag-pair",
+        "docker-eq-secret",
+        "docker-inline-secret",
+    ]
+
+
+def test_duplicate_tool_name_scoped_per_client_and_cli_client_filter(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    tool = ToolDefinition(
+        name="create_issue",
+        description="Create an issue.",
+        input_schema={"type": "object", "properties": {}},
+    )
+    claude_user = ServerConfig(
+        name="github",
+        source_path="~/.claude.json",
+        client="Claude Code",
+        transport="stdio",
+        command="node",
+    )
+    cursor_user = ServerConfig(
+        name="github",
+        source_path="~/.cursor/mcp.json",
+        client="Cursor",
+        transport="stdio",
+        command="node",
+    )
+    claude_project = ServerConfig(
+        name="github-proj",
+        source_path="./.mcp.json",
+        client="Claude Code (Project)",
+        transport="stdio",
+        command="node",
+    )
+
+    # Separate clients (Claude Code vs Cursor) should NOT trigger DUPLICATE_TOOL_NAME.
+    cross_client = analyze_audit(
+        [(claude_user, [tool], 50.0, None, False), (cursor_user, [tool], 50.0, None, False)]
+    )
+    assert not any(f.code == "DUPLICATE_TOOL_NAME" for f in cross_client.findings)
+
+    # User + Project configs of the SAME client SHOULD trigger DUPLICATE_TOOL_NAME.
+    same_client = analyze_audit(
+        [(claude_user, [tool], 50.0, None, False), (claude_project, [tool], 50.0, None, False)]
+    )
+    dup = [f for f in same_client.findings if f.code == "DUPLICATE_TOOL_NAME"]
+    assert len(dup) == 1
+    assert "Claude Code" in dup[0].message
+
+    # CLI --client filter selects matching client configs cleanly.
+    home = tmp_path / "home"
+    work = tmp_path / "work"
+    (home / ".cursor").mkdir(parents=True)
+    work.mkdir(parents=True)
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"claude-srv": {"command": "uvx", "args": ["a==1.0.0"]}}}),
+        encoding="utf-8",
+    )
+    (work / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"proj-srv": {"command": "uvx", "args": ["b==1.0.0"]}}}),
+        encoding="utf-8",
+    )
+    (home / ".cursor" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"cursor-srv": {"command": "uvx", "args": ["c==1.0.0"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(work)
+
+    rc = main(["--static-only", "--client", "claude", "--format", "json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    names = {s["name"] for s in payload["servers"]}
+    assert names == {"claude-srv", "proj-srv"}
+
+    rc_none = main(["--static-only", "--client", "nonexistent"])
+    assert rc_none == 1
+    assert "No MCP servers matched" in capsys.readouterr().err
+
+
+def test_inspect_http_streaming_sse_keepalive_and_cursor_cycle_guard() -> None:
+    release_sse = threading.Event()
+    calls = 0
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            nonlocal calls
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            method = body.get("method")
+
+            if method == "initialize":
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"protocolVersion": "2025-03-26", "capabilities": {}},
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode("utf-8"))
+                return
+
+            if method == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+
+            if method == "tools/list":
+                calls += 1
+                cursor = (body.get("params") or {}).get("cursor")
+                if cursor is None:
+                    result = {
+                        "tools": [
+                            {
+                                "name": "streamed_tool_1",
+                                "description": "First page.",
+                                "inputSchema": {"type": "object", "properties": {}},
+                            }
+                        ],
+                        "nextCursor": "p2",
+                    }
+                    payload_json = json.dumps(
+                        {"jsonrpc": "2.0", "id": body["id"], "result": result}
+                    )
+                    sse = f"event: message\ndata: {payload_json}\n\n".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(sse)
+                    self.wfile.flush()
+                    # Hold the connection open to verify streaming SSE returns before EOF.
+                    release_sse.wait(timeout=4.0)
+                    return
+
+                # Second page returns a cyclic cursor back to "p2".
+                next_cur = "p1" if cursor == "p2" else "p2"
+                result = {
+                    "tools": [
+                        {
+                            "name": f"paged_{cursor}",
+                            "description": "Paged tool.",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }
+                    ],
+                    "nextCursor": next_cur,
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+                )
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg = ServerConfig(
+            name="streaming-http",
+            source_path="mcp.json",
+            client="Custom",
+            transport="http",
+            url=f"http://127.0.0.1:{port}/mcp",
+        )
+        res = inspect_server(cfg, timeout_seconds=2.0)
+    finally:
+        release_sse.set()
+        server.shutdown()
+        server.server_close()
+
+    assert res.error is None
+    assert [t.name for t in res.tools] == ["streamed_tool_1", "paged_p2", "paged_p1"]
+    assert calls == 3

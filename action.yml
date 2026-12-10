@@ -25,6 +25,10 @@ inputs:
     description: "Run against the built-in multi-server demo dataset."
     required: false
     default: "false"
+  client:
+    description: "Comma- or newline-separated MCP client name(s) to include (case-insensitive substring)."
+    required: false
+    default: ""
   server:
     description: "Comma- or newline-separated MCP server name(s) to include."
     required: false
@@ -92,6 +96,7 @@ runs:
         INPUT_DIFF: ${{ inputs.diff }}
         INPUT_STATIC_ONLY: ${{ inputs.static-only }}
         INPUT_DEMO: ${{ inputs.demo }}
+        INPUT_CLIENT: ${{ inputs.client }}
         INPUT_SERVER: ${{ inputs.server }}
         INPUT_EXCLUDE_SERVER: ${{ inputs.exclude-server }}
         INPUT_FORMAT: ${{ inputs.format }}
@@ -140,6 +145,8 @@ runs:
             cmd.append("--static-only")
         if is_true(os.environ.get("INPUT_DEMO", "")):
             cmd.append("--demo")
+        for cli_name in split_list(os.environ.get("INPUT_CLIENT", "")):
+            cmd.extend(["--client", cli_name])
         for srv in split_list(os.environ.get("INPUT_SERVER", "")):
             cmd.extend(["--server", srv])
         for srv in split_list(os.environ.get("INPUT_EXCLUDE_SERVER", "")):

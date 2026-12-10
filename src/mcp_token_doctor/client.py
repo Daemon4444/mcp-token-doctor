@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ from mcp_token_doctor import __version__
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
 
 _PROTOCOL_VERSION = "2024-11-05"
+_MAX_TOOL_PAGES = 1000
 
 
 @dataclass(frozen=True)
@@ -89,8 +91,9 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
 
         tools: list[ToolDefinition] = []
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         req_id = 2
-        while True:
+        while req_id < _MAX_TOOL_PAGES + 2:
             params: dict[str, Any] = {}
             if cursor is not None:
                 params["cursor"] = cursor
@@ -107,9 +110,14 @@ def _inspect_stdio(config: ServerConfig, *, timeout_seconds: float) -> Inspectio
             result = list_resp.get("result") or {}
             tools.extend(_extract_tools(result))
             next_cursor = result.get("nextCursor")
-            if not next_cursor or next_cursor == cursor:
+            if not next_cursor:
                 break
-            cursor = str(next_cursor)
+            next_cursor_str = str(next_cursor)
+            if next_cursor_str == cursor or next_cursor_str in seen_cursors:
+                break
+            if cursor is not None:
+                seen_cursors.add(cursor)
+            cursor = next_cursor_str
             req_id += 1
 
         latency_ms = (time.perf_counter() - started) * 1000.0
@@ -312,6 +320,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
             },
             headers=headers,
             timeout_seconds=timeout_seconds,
+            expected_id=1,
         )
         if "error" in init_resp:
             return InspectionResult(
@@ -336,8 +345,9 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
 
         tools: list[ToolDefinition] = []
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         req_id = 2
-        while req_id < 1000:
+        while req_id < _MAX_TOOL_PAGES + 2:
             params: dict[str, Any] = {}
             if cursor is not None:
                 params["cursor"] = cursor
@@ -346,6 +356,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
                 {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params},
                 headers=headers,
                 timeout_seconds=timeout_seconds,
+                expected_id=req_id,
             )
             if "error" in list_resp:
                 return InspectionResult(
@@ -356,9 +367,14 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
             result = list_resp.get("result") or {}
             tools.extend(_extract_tools(result))
             next_cursor = result.get("nextCursor")
-            if not next_cursor or next_cursor == cursor:
+            if not next_cursor:
                 break
-            cursor = str(next_cursor)
+            next_cursor_str = str(next_cursor)
+            if next_cursor_str == cursor or next_cursor_str in seen_cursors:
+                break
+            if cursor is not None:
+                seen_cursors.add(cursor)
+            cursor = next_cursor_str
             req_id += 1
         return InspectionResult(tools=tools, latency_ms=(time.perf_counter() - started) * 1000.0)
     except urllib.error.HTTPError as exc:
@@ -375,8 +391,10 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
         )
 
 
-def _parse_sse_jsonrpc(raw: str) -> dict[str, Any]:
-    """Extract the first JSON-RPC response object from a Streamable HTTP SSE body."""
+def _read_sse_jsonrpc_lines(
+    lines: Iterable[str], *, expected_id: int | None = None
+) -> dict[str, Any]:
+    """Stream SSE lines and return the first matching JSON-RPC response object."""
     data_lines: list[str] = []
 
     def _try_flush() -> dict[str, Any] | None:
@@ -390,11 +408,15 @@ def _parse_sse_jsonrpc(raw: str) -> dict[str, Any]:
             parsed = json.loads(candidate)
         except json.JSONDecodeError:
             return None
-        if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+        if (
+            isinstance(parsed, dict)
+            and ("result" in parsed or "error" in parsed)
+            and (expected_id is None or parsed.get("id") == expected_id)
+        ):
             return parsed
         return None
 
-    for line in raw.splitlines():
+    for line in lines:
         if not line.strip():
             found = _try_flush()
             if found is not None:
@@ -414,21 +436,30 @@ def _parse_sse_jsonrpc(raw: str) -> dict[str, Any]:
     raise ValueError("No JSON-RPC response found in SSE stream")
 
 
+def _parse_sse_jsonrpc(raw: str, *, expected_id: int | None = None) -> dict[str, Any]:
+    """Extract the first JSON-RPC response object from a Streamable HTTP SSE body."""
+    return _read_sse_jsonrpc_lines(raw.splitlines(), expected_id=expected_id)
+
+
 def _post_jsonrpc(
     url: str,
     payload: dict[str, Any],
     *,
     headers: dict[str, str],
     timeout_seconds: float,
+    expected_id: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
         session_id = resp.headers.get("Mcp-Session-Id")
-        raw = resp.read().decode("utf-8", errors="replace")
         content_type = (resp.headers.get("Content-Type") or "").lower()
         if "text/event-stream" in content_type:
-            return session_id, _parse_sse_jsonrpc(raw)
+            line_iter = (
+                raw_line.decode("utf-8", errors="replace").rstrip("\r\n") for raw_line in resp
+            )
+            return session_id, _read_sse_jsonrpc_lines(line_iter, expected_id=expected_id)
+        raw = resp.read().decode("utf-8", errors="replace")
         parsed = json.loads(raw)
         if not isinstance(parsed, dict):
             raise ValueError("Expected JSON-RPC object response")

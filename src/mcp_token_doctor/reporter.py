@@ -54,7 +54,7 @@ _SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
         ("security", "mcp", "transport"),
     ),
     "UNPINNED_PACKAGE": (
-        "MCP server runs an unpinned npx/uvx/pipx package vulnerable to silent supply-chain changes.",
+        "MCP server runs an unpinned npx/uvx/pipx package or Docker image vulnerable to silent supply-chain changes.",
         ("security", "mcp", "supply-chain"),
     ),
     "SCHEMA_DRIFT": (

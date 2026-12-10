@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **一行零依赖命令或 GitHub Action，揪出悄悄吃光上下文窗口、拖慢启动、暗藏 Tool Poisoning 提示注入、静默篡改工具定义（Rug-Pull 漂移）、未锁版本供应链风险或明文泄露 API Key 的 MCP Server。**
+> **一行零依赖命令或 GitHub Action，揪出悄悄吃光上下文窗口、拖慢启动、暗藏 Tool Poisoning 提示注入、静默篡改工具定义（Rug-Pull 漂移）、未锁版本包/Docker 镜像供应链风险或明文泄露 API Key 的 MCP Server。**
 
 [English](README.md) · [简体中文](README_zh.md)
 
@@ -19,15 +19,15 @@
 现在在 **Claude Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**VS Code**、**Gemini CLI**、**Codex CLI** 或 **OpenCode** 里配五六个 MCP Server 已经是日常，但很少有人意识到：
 
 - 每次对话还没开始，几十个膨胀的 JSON Tool Schema 就可能先吃掉 **10,000–30,000+ 输入 Token**；
-- 工具总数超过 40 个或出现同名工具冲突时，模型的工具选择准确率会明显下降；
+- 工具总数超过 40 个或同客户端内出现同名工具冲突时，模型的工具选择准确率会明显下降；
 - 第三方 MCP Server 的工具描述、标题或参数/输出 Schema 里可能暗藏 Tool Poisoning（隐藏 `<IMPORTANT>` 指令、不可见 Unicode Tag / BiDi 字符走私、跨工具劫持指令或敏感路径读取诱导），或在更新后静默篡改工具定义（Rug-Pull）；
-- 未锁定版本号的 `npx -y` / `uvx` 包存在供应链静默更新风险；
-- 不少人随手把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 明文塞进了 `.mcp.json` / `mcp.json`。
+- 未锁定版本号的 `npx -y` / `uvx` 包或 `docker run` 容器镜像存在供应链静默更新风险；
+- 不少人随手把 `GITHUB_TOKEN`、`OPENAI_API_KEY` 明文塞进了 `.mcp.json` / `mcp.json` 或 CLI 参数里。
 
-`mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / Streamable `http`）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、基线 Diff / Schema 漂移校验、A–F 健康评分和安全诊断建议**。
+`mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / Streamable `http` 流式 SSE）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、基线 Diff / Schema 漂移校验、A–F 健康评分和安全诊断建议**。
 
 - **零第三方运行时依赖、全平台可用**：纯 Python 3.10+ 标准库，原生支持 macOS、Linux 与 Windows，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
-- **自动发现与按服务过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`，兼容 `httpUrl`）、Codex CLI（`~/.codex/config.toml`）、OpenCode（`opencode.json`，兼容 `{env:VAR}` 占位符）、Zed（`context_servers`）与 Kiro（`~/.kiro/settings/mcp.json`），并支持 `--server` / `--exclude-server` 精准聚焦或跳过指定服务（`--diff` 基线也会自动同步过滤）。
+- **自动发现与精准过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`，兼容 `httpUrl`）、Codex CLI（`~/.codex/config.toml`）、OpenCode（`opencode.json`，兼容 `{env:VAR}` 占位符）、Zed（`context_servers`）与 Kiro（`~/.kiro/settings/mcp.json`），支持 `--client`、`--server` / `--exclude-server` 精准聚焦或跳过指定客户端/服务。
 - **Rug-Pull Schema 完整性校验与 CI 门禁**：为每个工具计算规范化 SHA-256 指纹（含 MCP 2025 `title` / `annotations` / `outputSchema`），`--diff mcp-lock.json --fail-on-drift` 连 **0 Token 变化的静默篡改** 也能精准拦截，并自动产出 `SCHEMA_DRIFT` 告警写入 SARIF 2.1.0；内置开箱即用的 **GitHub Action（`action.yml`）** 与 `$GITHUB_STEP_SUMMARY` 报告。
 
 ---
@@ -40,11 +40,12 @@
 # 1. 用内置真实多服务数据，1 秒预览体检报告
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --demo
 
-# 2. 自动扫描并体检你本机配置的全部 MCP Server（或仅检查指定 Server）
+# 2. 自动扫描并体检你本机配置的全部 MCP Server（或仅检查指定客户端 / Server）
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor
+uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --client claude
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --server github --server postgres
 
-# 3. 仅做静态配置安全检查（不拉起任何 MCP 进程，查明文 Key / 明文 HTTP / 未锁版本包）
+# 3. 仅做静态配置安全检查（不拉起任何 MCP 进程，查明文 Key / 明文 HTTP / 未锁版本包与镜像）
 uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor --static-only
 ```
 
@@ -55,16 +56,16 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | 规则代码 | 级别 | 检查内容 |
 | --- | --- | --- |
 | `TOOL_POISONING_SUSPECT` | `critical` | 工具 `description`、`title`、`annotations.title` 或 `inputSchema`/`outputSchema`（`description`/`title`/`default`/`examples`）中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、不可见 Unicode Tag / BiDi / 零宽字符走私、跨工具劫持指令、隐秘指令或敏感凭证路径读取诱导 |
-| `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/JWT）与数据库/HTTP URI 明文密码 |
+| `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数（含 `--api-key`/`--token` 与 Docker `-e KEY=VAL`）中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/JWT）与数据库/HTTP URI 明文密码 |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` 未锁定具体版本号（供应链 / Rug-Pull 风险） |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` 包或 `docker run` / `podman run` 容器镜像未锁定具体版本或摘要（供应链 / Rug-Pull 风险） |
 | `BLOAT_DESCRIPTION` | `warning` | 工具描述过长（> 350 字符） |
 | `DEEP_SCHEMA_NESTING` | `warning` | 参数 JSON Schema 嵌套深度 >= 5 层 |
 | `TOO_MANY_TOOLS` | `warning` | 单个 Server 暴露超过 20 个工具 |
 | `TOTAL_TOOL_OVERLOAD` | `warning` | 全局激活工具数超过 40 个 |
-| `DUPLICATE_TOOL_NAME` | `warning` | 多个 Server 定义了同名工具，易引发路由错乱 |
+| `DUPLICATE_TOOL_NAME` | `warning` | 同一客户端作用域内多个 Server 定义了同名工具，易引发路由错乱 |
 | `SLOW_STARTUP` | `warning` | 启动并拉取 `tools/list` 耗时超过 3 秒 |
 | `MISSING_DESCRIPTION` | `info` | 工具缺少描述，降低模型调用准确度 |
 
@@ -76,7 +77,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.4
+  uses: Daemon4444/mcp-token-doctor@v0.4.5
   with:
     config: .mcp.json
     static-only: "true"
