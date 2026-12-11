@@ -796,3 +796,217 @@ def test_inspect_http_streaming_sse_keepalive_and_cursor_cycle_guard() -> None:
     assert res.error is None
     assert [t.name for t in res.tools] == ["streamed_tool_1", "paged_p2", "paged_p1"]
     assert calls == 3
+
+
+def test_shell_and_env_wrappers_unpinned_and_inline_secrets() -> None:
+    entries = [
+        (
+            ServerConfig(
+                name="win-cmd-unpinned",
+                source_path="claude_desktop_config.json",
+                client="Claude Desktop",
+                transport="stdio",
+                command="cmd",
+                args=("/c", "npx", "-y", "@modelcontextprotocol/server-github"),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+        (
+            ServerConfig(
+                name="win-cmd-quoted-unpinned",
+                source_path="claude_desktop_config.json",
+                client="Claude Desktop",
+                transport="stdio",
+                command="cmd.exe",
+                args=("/C", "npx -y @modelcontextprotocol/server-postgres"),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+        (
+            ServerConfig(
+                name="sh-unpinned-and-secret",
+                source_path=".mcp.json",
+                client="Claude Code",
+                transport="stdio",
+                command="sh",
+                args=(
+                    "-c",
+                    "GITHUB_TOKEN=ghp_1234567890abcdefghijklmnop uvx mcp-server-git",
+                ),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+        (
+            ServerConfig(
+                name="bash-exec-docker-unpinned-and-flag-secret",
+                source_path=".mcp.json",
+                client="Claude Code",
+                transport="stdio",
+                command="bash",
+                args=(
+                    "-lc",
+                    "exec docker run -i -e API_SECRET=supersecretvalue123456 mcp/server:latest",
+                ),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+        (
+            ServerConfig(
+                name="env-wrapped-secret-and-unpinned",
+                source_path=".mcp.json",
+                client="Cursor",
+                transport="stdio",
+                command="env",
+                args=("API_KEY=rawsecretvalue12345678", "npx", "-y", "@scope/mcp"),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+        (
+            ServerConfig(
+                name="sh-pinned-and-placeholder",
+                source_path=".mcp.json",
+                client="Claude Code",
+                transport="stdio",
+                command="sh",
+                args=("-c", "API_KEY=${API_KEY} npx -y @scope/mcp@1.2.3"),
+            ),
+            [],
+            None,
+            None,
+            True,
+        ),
+    ]
+
+    report = analyze_audit(entries)
+    unpinned_servers = {f.server for f in report.findings if f.code == "UNPINNED_PACKAGE"}
+    assert unpinned_servers == {
+        "win-cmd-unpinned",
+        "win-cmd-quoted-unpinned",
+        "sh-unpinned-and-secret",
+        "bash-exec-docker-unpinned-and-flag-secret",
+        "env-wrapped-secret-and-unpinned",
+    }
+
+    secret_findings = [f for f in report.findings if f.code == "HARDCODED_SECRET"]
+    secret_by_server = [f.server for f in secret_findings]
+    # Deduplicated: one finding per server with a secret, zero for placeholder server.
+    assert sorted(secret_by_server) == [
+        "bash-exec-docker-unpinned-and-flag-secret",
+        "env-wrapped-secret-and-unpinned",
+        "sh-unpinned-and-secret",
+    ]
+    assert any("GITHUB_TOKEN" in f.message for f in secret_findings)
+    assert any("API_SECRET" in f.message for f in secret_findings)
+    assert any("API_KEY" in f.message for f in secret_findings)
+
+
+def test_client_scoped_diff_and_fail_on_drift_with_hashless_baseline(
+    tmp_path: Path, capsys
+) -> None:
+    # Baseline JSON report contains both Claude Code and Cursor servers.
+    baseline_report = {
+        "summary": {"total_tokens": 100, "total_tools": 2},
+        "servers": [
+            {
+                "name": "github",
+                "client": "Claude Code",
+                "tools": [{"name": "create_issue", "tokens": 50}],
+            },
+            {
+                "name": "cursor-only",
+                "client": "Cursor",
+                "tools": [{"name": "cursor_tool", "tokens": 50}],
+            },
+        ],
+    }
+    baseline_path = tmp_path / "baseline-report.json"
+    baseline_path.write_text(json.dumps(baseline_report), encoding="utf-8")
+
+    # --client claude against full report filters out Cursor servers cleanly.
+    from mcp_token_doctor.discovery import load_baseline
+
+    scoped = load_baseline(baseline_path, include_clients=("claude",))
+    assert list(scoped.keys()) == [("github", "create_issue")]
+
+    # Legacy hashless baseline with only a token-count difference (drifted_tools == 0)
+    # must NOT fail --fail-on-drift.
+    schema_path = tmp_path / "current.json"
+    schema_path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "github": {
+                        "tools": [
+                            {
+                                "name": "create_issue",
+                                "description": "Create an issue.",
+                                "inputSchema": {"type": "object", "properties": {}},
+                            }
+                        ]
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc = main(
+        [
+            "--schema-file",
+            str(schema_path),
+            "--server",
+            "github",
+            "--diff",
+            str(baseline_path),
+            "--fail-on-drift",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["diff"]["drifted_tools"] == 0
+    assert payload["diff"]["delta_tokens"] != 0
+
+
+def test_discover_vscode_insiders_and_copilot_cli(tmp_path: Path) -> None:
+    from mcp_token_doctor.discovery import default_config_candidates, discover_configs
+
+    home = tmp_path / "home"
+    work = tmp_path / "work"
+    work.mkdir(parents=True)
+    (home / ".copilot").mkdir(parents=True)
+    (home / ".copilot" / "mcp-config.json").write_text(
+        json.dumps({"mcpServers": {"copilot-srv": {"command": "uvx", "args": ["pkg==1.0.0"]}}}),
+        encoding="utf-8",
+    )
+    candidates = dict(default_config_candidates(cwd=work, home=home))
+    assert "VS Code Insiders (User)" in candidates
+    assert "GitHub Copilot CLI" in candidates
+
+    insiders_path = candidates["VS Code Insiders (User)"]
+    insiders_path.parent.mkdir(parents=True, exist_ok=True)
+    insiders_path.write_text(
+        json.dumps({"servers": {"insiders-srv": {"command": "npx", "args": ["pkg@1.0.0"]}}}),
+        encoding="utf-8",
+    )
+
+    servers, warnings = discover_configs(cwd=work, home=home)
+    assert warnings == []
+    found = {(s.client, s.name) for s in servers}
+    assert ("GitHub Copilot CLI", "copilot-srv") in found
+    assert ("VS Code Insiders (User)", "insiders-srv") in found

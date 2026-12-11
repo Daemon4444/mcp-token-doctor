@@ -332,7 +332,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.diff is not None:
         baseline_path = args.diff.expanduser()
         try:
-            baseline = load_baseline(baseline_path, counter=counter)
+            baseline = load_baseline(
+                baseline_path, counter=counter, include_clients=include_clients
+            )
         except Exception as exc:
             print(f"Error loading baseline {args.diff}: {exc}", file=sys.stderr)
             return 1
@@ -401,7 +403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         and report.diff.delta_tokens > args.fail_on_increase
     ):
         return 2
-    if args.fail_on_drift and report.diff is not None and bool(report.diff.changes):
+    if args.fail_on_drift and report.diff is not None and report.diff.drifted_tools > 0:
         return 2
     if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
         return 2

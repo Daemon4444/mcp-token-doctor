@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,15 @@ def default_config_candidates(
                     "VS Code (User)",
                     home_dir / "Library" / "Application Support" / "Code" / "User" / "mcp.json",
                 ),
+                (
+                    "VS Code Insiders (User)",
+                    home_dir
+                    / "Library"
+                    / "Application Support"
+                    / "Code - Insiders"
+                    / "User"
+                    / "mcp.json",
+                ),
             ]
         )
     elif sys.platform == "win32":
@@ -50,6 +60,10 @@ def default_config_candidates(
                 [
                     ("Claude Desktop", appdata_dir / "Claude" / "claude_desktop_config.json"),
                     ("VS Code (User)", appdata_dir / "Code" / "User" / "mcp.json"),
+                    (
+                        "VS Code Insiders (User)",
+                        appdata_dir / "Code - Insiders" / "User" / "mcp.json",
+                    ),
                 ]
             )
     else:
@@ -57,6 +71,10 @@ def default_config_candidates(
             [
                 ("Claude Desktop", home_dir / ".config" / "Claude" / "claude_desktop_config.json"),
                 ("VS Code (User)", home_dir / ".config" / "Code" / "User" / "mcp.json"),
+                (
+                    "VS Code Insiders (User)",
+                    home_dir / ".config" / "Code - Insiders" / "User" / "mcp.json",
+                ),
             ]
         )
 
@@ -78,6 +96,7 @@ def default_config_candidates(
             ("Zed (Project)", work_dir / ".zed" / "settings.json"),
             ("Kiro", home_dir / ".kiro" / "settings" / "mcp.json"),
             ("Kiro (Project)", work_dir / ".kiro" / "settings" / "mcp.json"),
+            ("GitHub Copilot CLI", home_dir / ".copilot" / "mcp-config.json"),
         ]
     )
     return candidates
@@ -308,15 +327,23 @@ def export_schema_snapshot(
 
 
 def load_baseline(
-    path: Path, *, counter: TokenCounter | None = None
+    path: Path,
+    *,
+    counter: TokenCounter | None = None,
+    include_clients: Collection[str] = (),
 ) -> dict[tuple[str, str], tuple[int, str | None]]:
     """Load baseline ``(server, tool) -> (tokens, schema_hash)`` from a JSON report or snapshot."""
     raw = json.loads(path.read_text(encoding="utf-8"))
+    client_needles = tuple(name.strip().lower() for name in include_clients if name.strip())
     if isinstance(raw, dict) and isinstance(raw.get("servers"), list) and "summary" in raw:
         baseline: dict[tuple[str, str], tuple[int, str | None]] = {}
         for server in raw["servers"]:
             if not isinstance(server, dict) or not server.get("name"):
                 continue
+            if client_needles:
+                server_client = str(server.get("client") or "").strip().lower()
+                if server_client and not any(needle in server_client for needle in client_needles):
+                    continue
             server_name = str(server["name"])
             for tool in server.get("tools") or ():
                 if isinstance(tool, dict) and tool.get("name") and "tokens" in tool:

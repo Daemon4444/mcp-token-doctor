@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections import defaultdict
 from collections.abc import Collection
 from pathlib import PurePosixPath
@@ -602,9 +603,160 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
     return findings
 
 
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.+$")
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir"})
+
+
+def _normalize_cmd_name(raw: str) -> str:
+    cmd = PurePosixPath(raw.replace("\\", "/")).name.lower()
+    for suffix in (".cmd", ".exe", ".bat"):
+        if cmd.endswith(suffix):
+            return cmd[: -len(suffix)]
+    return cmd
+
+
+def _unwrap_command_and_args(
+    command: str, args: tuple[str, ...]
+) -> tuple[str, tuple[str, ...], list[tuple[str, str]]]:
+    """Unwrap ``env``, POSIX ``sh -c``, and Windows ``cmd /c`` wrappers to inspect the real runner."""
+    cur_cmd = command
+    cur_args = args
+    inline_envs: list[tuple[str, str]] = []
+
+    for _ in range(4):
+        norm = _normalize_cmd_name(cur_cmd)
+        if norm == "env":
+            i = 0
+            tokens: list[str] = list(cur_args)
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-S", "--split-string"} and i + 1 < len(tokens):
+                    try:
+                        split_parts = shlex.split(tokens[i + 1])
+                    except ValueError:
+                        return cur_cmd, cur_args, inline_envs
+                    tokens = [*split_parts, *tokens[i + 2 :]]
+                    i = 0
+                    continue
+                if tok in _ENV_VALUE_FLAGS:
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                if _ENV_ASSIGNMENT_RE.match(tok):
+                    key, val = tok.split("=", 1)
+                    inline_envs.append((key, val))
+                    i += 1
+                    continue
+                break
+            if i < len(tokens):
+                cur_cmd = tokens[i]
+                cur_args = tuple(tokens[i + 1 :])
+                continue
+            break
+
+        if norm in _POSIX_SHELLS:
+            script: str | None = None
+            i = 0
+            while i < len(cur_args):
+                tok = cur_args[i]
+                if tok == "-c" or (
+                    tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]
+                ):
+                    if i + 1 < len(cur_args):
+                        script = cur_args[i + 1]
+                    break
+                i += 1
+            if not script:
+                break
+            try:
+                tokens = shlex.split(script)
+            except ValueError:
+                break
+            idx = 0
+            while idx < len(tokens):
+                if tokens[idx] == "exec":
+                    idx += 1
+                    continue
+                if _ENV_ASSIGNMENT_RE.match(tokens[idx]):
+                    key, val = tokens[idx].split("=", 1)
+                    inline_envs.append((key, val))
+                    idx += 1
+                    continue
+                break
+            if idx < len(tokens):
+                cur_cmd = tokens[idx]
+                cur_args = tuple(tokens[idx + 1 :])
+                continue
+            break
+
+        if norm == "cmd":
+            i = 0
+            found_flag = False
+            while i < len(cur_args):
+                if cur_args[i].lower() in {"/c", "/k"}:
+                    found_flag = True
+                    i += 1
+                    break
+                i += 1
+            if not found_flag or i >= len(cur_args):
+                break
+            rest = cur_args[i:]
+            if len(rest) == 1 and any(ch.isspace() for ch in rest[0]):
+                try:
+                    raw_tokens = shlex.split(rest[0], posix=False)
+                except ValueError:
+                    break
+                tokens = [
+                    t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"} else t
+                    for t in raw_tokens
+                ]
+                if not tokens:
+                    break
+                cur_cmd = tokens[0]
+                cur_args = tuple(tokens[1:])
+                continue
+            cur_cmd = rest[0]
+            cur_args = rest[1:]
+            continue
+
+        break
+
+    return cur_cmd, cur_args, inline_envs
+
+
 def _audit_cli_arg_secrets(config: ServerConfig) -> list[Finding]:
     findings: list[Finding] = []
+    flagged_inline_vals: set[str] = set()
     args = config.args
+    if config.command and config.args:
+        inner_cmd, inner_args, inline_envs = _unwrap_command_and_args(config.command, config.args)
+        for env_key, env_val in inline_envs:
+            reason = _detect_hardcoded_secret(env_key, env_val)
+            if reason is not None:
+                flagged_inline_vals.add(env_val)
+                findings.append(
+                    Finding(
+                        code="HARDCODED_SECRET",
+                        severity="critical",
+                        server=config.name,
+                        message=(
+                            f"Possible hardcoded secret in CLI env '{env_key}' ({reason}) "
+                            f"inside {config.source_path}."
+                        ),
+                        suggestion=(
+                            "Move credentials out of shell/env command arguments (visible in ps) "
+                            "and into runtime env vars."
+                        ),
+                    )
+                )
+        if inner_cmd != config.command or inner_args != config.args:
+            args = inner_args
     i = 0
     while i < len(args):
         arg = args[i]
@@ -699,6 +851,10 @@ def _audit_cli_arg_secrets(config: ServerConfig) -> list[Finding]:
                 )
                 i += 2
                 continue
+
+        if flagged_inline_vals and any(val in arg for val in flagged_inline_vals):
+            i += 1
+            continue
 
         arg_secret_label: str | None = None
         for label, pattern in _SECRET_VALUE_PATTERNS:
@@ -944,13 +1100,10 @@ def _extract_docker_image(args: tuple[str, ...]) -> str | None:
 def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
     if config.transport != "stdio" or not config.command or not config.args:
         return None
-    cmd = PurePosixPath(config.command.replace("\\", "/")).name.lower()
-    for suffix in (".cmd", ".exe", ".bat"):
-        if cmd.endswith(suffix):
-            cmd = cmd[: -len(suffix)]
-            break
-
-    args = config.args
+    inner_cmd, args, _ = _unwrap_command_and_args(config.command, config.args)
+    if not args:
+        return None
+    cmd = _normalize_cmd_name(inner_cmd)
     if cmd in {"npx", "pnpx", "bunx"}:
         pkg = _extract_js_package(args)
         if pkg and not _is_js_package_pinned(pkg):

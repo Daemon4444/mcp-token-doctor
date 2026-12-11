@@ -27,7 +27,7 @@
 `mcp-token-doctor` 自动扫描本机主流 AI 客户端配置，通过标准 MCP JSON-RPC 协议（`stdio` / Streamable `http` 流式 SSE）拉取 `tools/list`，几秒内给出 **Token 账单、最耗 Token 工具榜、基线 Diff / Schema 漂移校验、A–F 健康评分和安全诊断建议**。
 
 - **零第三方运行时依赖、全平台可用**：纯 Python 3.10+ 标准库，原生支持 macOS、Linux 与 Windows，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
-- **自动发现与精准过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`，兼容 `httpUrl`）、Codex CLI（`~/.codex/config.toml`）、OpenCode（`opencode.json`，兼容 `{env:VAR}` 占位符）、Zed（`context_servers`）与 Kiro（`~/.kiro/settings/mcp.json`），支持 `--client`、`--server` / `--exclude-server` 精准聚焦或跳过指定客户端/服务。
+- **自动发现与精准过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code / VS Code Insiders（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`，兼容 `httpUrl`）、Codex CLI（`~/.codex/config.toml`）、OpenCode（`opencode.json`，兼容 `{env:VAR}` 占位符）、Zed（`context_servers`）、Kiro（`~/.kiro/settings/mcp.json`）与 GitHub Copilot CLI（`~/.copilot/mcp-config.json`），支持 `--client`、`--server` / `--exclude-server` 精准聚焦或跳过指定客户端/服务。
 - **Rug-Pull Schema 完整性校验与 CI 门禁**：为每个工具计算规范化 SHA-256 指纹（含 MCP 2025 `title` / `annotations` / `outputSchema`），`--diff mcp-lock.json --fail-on-drift` 连 **0 Token 变化的静默篡改** 也能精准拦截，并自动产出 `SCHEMA_DRIFT` 告警写入 SARIF 2.1.0；内置开箱即用的 **GitHub Action（`action.yml`）** 与 `$GITHUB_STEP_SUMMARY` 报告。
 
 ---
@@ -60,7 +60,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` 包或 `docker run` / `podman run` 容器镜像未锁定具体版本或摘要（供应链 / Rug-Pull 风险） |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` 包或 `docker run` / `podman run` 容器镜像（含经 `cmd /c`、`sh -c`、`env` 包装的命令）未锁定具体版本或摘要（供应链 / Rug-Pull 风险） |
 | `BLOAT_DESCRIPTION` | `warning` | 工具描述过长（> 350 字符） |
 | `DEEP_SCHEMA_NESTING` | `warning` | 参数 JSON Schema 嵌套深度 >= 5 层 |
 | `TOO_MANY_TOOLS` | `warning` | 单个 Server 暴露超过 20 个工具 |
@@ -77,7 +77,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.5
+  uses: Daemon4444/mcp-token-doctor@v0.4.6
   with:
     config: .mcp.json
     static-only: "true"

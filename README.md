@@ -21,7 +21,7 @@ Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Cl
 `mcp-token-doctor` auto-discovers your local MCP configs, queries each server's `tools/list` (or analyzes an offline schema snapshot), and gives you an actionable token, security & schema-integrity report in seconds.
 
 - **Zero runtime dependencies & cross-platform** — pure Python 3.10+ stdlib on macOS, Linux, and Windows (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
-- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml`), OpenCode (`opencode.json`, including `{env:VAR}` placeholders), Zed (`context_servers`), and Kiro (`~/.kiro/settings/mcp.json`).
+- **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code & VS Code Insiders (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml`), OpenCode (`opencode.json`, including `{env:VAR}` placeholders), Zed (`context_servers`), Kiro (`~/.kiro/settings/mcp.json`), and GitHub Copilot CLI (`~/.copilot/mcp-config.json`).
 - **Live, static, filtered & offline modes** — inspect real `stdio` / Streamable `http` (streaming SSE & `MCP-Protocol-Version`) MCP servers, scope runs with `--client`, `--server`, and `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
 - **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256, including MCP 2025 `title` / `annotations` / `outputSchema`) to catch even 0-token-delta mutations as `SCHEMA_DRIFT` findings (exported into SARIF 2.1.0 & gated via `--diff lock.json --fail-on-drift`), suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output` and `--markdown-summary`, and ships a ready-to-use **GitHub Action** with optional `$GITHUB_STEP_SUMMARY`.
 
@@ -63,7 +63,7 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` packages or `docker run` / `podman run` container images invoked without a pinned version or digest (supply-chain / rug-pull risk) |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `npm exec` / `pnpm dlx` / `uvx` / `uv tool run` / `pipx run` packages or `docker run` / `podman run` container images (including `cmd /c`, `sh -c`, and `env`-wrapped commands) invoked without a pinned version or digest (supply-chain / rug-pull risk) |
 | `BLOAT_DESCRIPTION` | `warning` | Tool description longer than 350 characters |
 | `DEEP_SCHEMA_NESTING` | `warning` | Input JSON Schema nested 5+ levels deep |
 | `TOO_MANY_TOOLS` | `warning` | Single server exposing > 20 tools |
@@ -80,7 +80,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.5
+  uses: Daemon4444/mcp-token-doctor@v0.4.6
   with:
     config: .mcp.json
     static-only: "true"
