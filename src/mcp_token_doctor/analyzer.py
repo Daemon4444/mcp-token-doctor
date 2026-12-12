@@ -973,7 +973,7 @@ def _format_pin_example(runner: str, package_spec: str) -> str:
                 else package_spec
             )
             return f"{base}@<commit-sha>"
-        base = package_spec.rsplit("@", 1)[0] if "@" in package_spec else package_spec
+        base = re.split(r"(?:==|~=|!=|<=|>=|<|>|@)", package_spec, maxsplit=1)[0].strip()
         return f"{base}==<version>"
     if package_spec.startswith(("http://", "https://", "git+", "github:", "gitlab:", "bitbucket:")):
         base = package_spec.split("#", 1)[0]
@@ -995,6 +995,17 @@ def _is_local_path_spec(spec: str) -> bool:
     )
 
 
+def _is_floating_version_spec(version: str) -> bool:
+    v = version.strip().lower()
+    if not v or v in _JS_UNPINNED_TAGS:
+        return True
+    if v[0] in "^~><=*" or "*" in v or "||" in v or any(ch.isspace() for ch in v):
+        return True
+    core = v.split("-", 1)[0].split("+", 1)[0].lstrip("v")
+    segments = [seg for seg in core.split(".") if seg]
+    return not segments or any(seg in {"x", "*"} for seg in segments)
+
+
 def _is_js_package_pinned(spec: str) -> bool:
     if _is_local_path_spec(spec):
         return True
@@ -1006,12 +1017,12 @@ def _is_js_package_pinned(spec: str) -> bool:
         rest = spec.split("/", 1)[1]
         if "@" not in rest:
             return False
-        version = rest.rsplit("@", 1)[1].strip().lower()
-        return version not in _JS_UNPINNED_TAGS
+        version = rest.rsplit("@", 1)[1]
+        return not _is_floating_version_spec(version)
     if "@" not in spec:
         return False
-    version = spec.rsplit("@", 1)[1].strip().lower()
-    return version not in _JS_UNPINNED_TAGS
+    version = spec.rsplit("@", 1)[1]
+    return not _is_floating_version_spec(version)
 
 
 def _is_py_package_pinned(spec: str) -> bool:
@@ -1022,10 +1033,11 @@ def _is_py_package_pinned(spec: str) -> bool:
         path_part = parsed.path or ""
         return "@" in path_part and bool(path_part.rsplit("@", 1)[1].strip())
     if "==" in spec:
-        return bool(spec.split("==", 1)[1].strip())
+        version = spec.split("==", 1)[1].split(",", 1)[0].strip()
+        return bool(version) and "*" not in version and not _is_floating_version_spec(version)
     if "@" in spec:
-        version = spec.rsplit("@", 1)[1].strip().lower()
-        return version not in _JS_UNPINNED_TAGS
+        version = spec.rsplit("@", 1)[1]
+        return not _is_floating_version_spec(version)
     return False
 
 
@@ -1118,6 +1130,16 @@ def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
         pkg = _extract_js_package(args[1:])
         if pkg and not _is_js_package_pinned(pkg):
             return "pnpm dlx", pkg
+        return None
+    if cmd == "yarn" and args[:1] == ("dlx",):
+        pkg = _extract_js_package(args[1:])
+        if pkg and not _is_js_package_pinned(pkg):
+            return "yarn dlx", pkg
+        return None
+    if cmd == "bun" and args[:1] == ("x",):
+        pkg = _extract_js_package(args[1:])
+        if pkg and not _is_js_package_pinned(pkg):
+            return "bun x", pkg
         return None
     if cmd == "uvx":
         pkg = _extract_py_package(args)
@@ -1274,15 +1296,16 @@ def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
 
     def _walk(node: Any, *, prefix: str) -> None:
         if isinstance(node, dict):
-            for field_name in ("description", "title", "default"):
+            for field_name in ("description", "title", "default", "const"):
                 val = node.get(field_name)
                 if isinstance(val, str) and val:
                     texts.append((f"{prefix} {field_name}", val))
-            examples = node.get("examples")
-            if isinstance(examples, list):
-                for ex in examples:
-                    if isinstance(ex, str) and ex:
-                        texts.append((f"{prefix} examples", ex))
+            for list_field in ("examples", "enum"):
+                items = node.get(list_field)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str) and item:
+                            texts.append((f"{prefix} {list_field}", item))
             for value in node.values():
                 _walk(value, prefix=prefix)
         elif isinstance(node, list):

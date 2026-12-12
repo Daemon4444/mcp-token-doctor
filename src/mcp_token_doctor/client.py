@@ -300,11 +300,19 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
         )
 
     started = time.perf_counter()
+    deadline = time.monotonic() + timeout_seconds
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
         **config.headers,
     }
+
+    def _remaining_timeout() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Timed out after {timeout_seconds:.1f}s waiting for MCP response")
+        return remaining
+
     try:
         session_id, init_resp = _post_jsonrpc(
             config.url,
@@ -319,7 +327,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
                 },
             },
             headers=headers,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=_remaining_timeout(),
             expected_id=1,
         )
         if "error" in init_resp:
@@ -340,7 +348,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
             config.url,
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             headers=headers,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=_remaining_timeout(),
         )
 
         tools: list[ToolDefinition] = []
@@ -355,7 +363,7 @@ def _inspect_http(config: ServerConfig, *, timeout_seconds: float) -> Inspection
                 config.url,
                 {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params},
                 headers=headers,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=_remaining_timeout(),
                 expected_id=req_id,
             )
             if "error" in list_resp:
@@ -461,6 +469,15 @@ def _post_jsonrpc(
             return session_id, _read_sse_jsonrpc_lines(line_iter, expected_id=expected_id)
         raw = resp.read().decode("utf-8", errors="replace")
         parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            for item in parsed:
+                if (
+                    isinstance(item, dict)
+                    and ("result" in item or "error" in item)
+                    and (expected_id is None or item.get("id") == expected_id)
+                ):
+                    return session_id, item
+            raise ValueError("No matching JSON-RPC response found in batch response")
         if not isinstance(parsed, dict):
             raise ValueError("Expected JSON-RPC object response")
         return session_id, parsed

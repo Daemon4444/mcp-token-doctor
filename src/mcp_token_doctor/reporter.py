@@ -93,6 +93,10 @@ _SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
         "MCP tool is missing a description.",
         ("mcp", "schema-quality"),
     ),
+    "SERVER_INSPECT_FAILED": (
+        "MCP server could not be initialized or queried for tools/list.",
+        ("mcp", "reliability"),
+    ),
 }
 
 

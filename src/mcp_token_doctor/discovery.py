@@ -50,6 +50,30 @@ def default_config_candidates(
                     / "User"
                     / "mcp.json",
                 ),
+                (
+                    "Cline",
+                    home_dir
+                    / "Library"
+                    / "Application Support"
+                    / "Code"
+                    / "User"
+                    / "globalStorage"
+                    / "saoudrizwan.claude-dev"
+                    / "settings"
+                    / "cline_mcp_settings.json",
+                ),
+                (
+                    "Roo Code",
+                    home_dir
+                    / "Library"
+                    / "Application Support"
+                    / "Code"
+                    / "User"
+                    / "globalStorage"
+                    / "rooveterinaryinc.roo-cline"
+                    / "settings"
+                    / "mcp_settings.json",
+                ),
             ]
         )
     elif sys.platform == "win32":
@@ -64,6 +88,26 @@ def default_config_candidates(
                         "VS Code Insiders (User)",
                         appdata_dir / "Code - Insiders" / "User" / "mcp.json",
                     ),
+                    (
+                        "Cline",
+                        appdata_dir
+                        / "Code"
+                        / "User"
+                        / "globalStorage"
+                        / "saoudrizwan.claude-dev"
+                        / "settings"
+                        / "cline_mcp_settings.json",
+                    ),
+                    (
+                        "Roo Code",
+                        appdata_dir
+                        / "Code"
+                        / "User"
+                        / "globalStorage"
+                        / "rooveterinaryinc.roo-cline"
+                        / "settings"
+                        / "mcp_settings.json",
+                    ),
                 ]
             )
     else:
@@ -74,6 +118,28 @@ def default_config_candidates(
                 (
                     "VS Code Insiders (User)",
                     home_dir / ".config" / "Code - Insiders" / "User" / "mcp.json",
+                ),
+                (
+                    "Cline",
+                    home_dir
+                    / ".config"
+                    / "Code"
+                    / "User"
+                    / "globalStorage"
+                    / "saoudrizwan.claude-dev"
+                    / "settings"
+                    / "cline_mcp_settings.json",
+                ),
+                (
+                    "Roo Code",
+                    home_dir
+                    / ".config"
+                    / "Code"
+                    / "User"
+                    / "globalStorage"
+                    / "rooveterinaryinc.roo-cline"
+                    / "settings"
+                    / "mcp_settings.json",
                 ),
             ]
         )
@@ -90,6 +156,7 @@ def default_config_candidates(
             ("Gemini CLI", home_dir / ".gemini" / "settings.json"),
             ("Gemini CLI (Project)", work_dir / ".gemini" / "settings.json"),
             ("Codex CLI", home_dir / ".codex" / "config.toml"),
+            ("Codex CLI (Project)", work_dir / ".codex" / "config.toml"),
             ("OpenCode", home_dir / ".config" / "opencode" / "opencode.json"),
             ("OpenCode (Project)", work_dir / "opencode.json"),
             ("Zed", home_dir / ".config" / "zed" / "settings.json"),
@@ -142,9 +209,9 @@ def load_config_file(path: Path, *, client: str = "Custom") -> list[ServerConfig
     if path.suffix.lower() == ".toml":
         if tomllib is None:
             raise ValueError("Parsing TOML MCP configs requires Python 3.11+")
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     else:
-        raw = json.loads(_strip_jsonc(path.read_text(encoding="utf-8")))
+        raw = json.loads(_strip_jsonc(path.read_text(encoding="utf-8-sig")))
 
     if not isinstance(raw, dict):
         raise ValueError("Expected top-level config object")
@@ -257,7 +324,7 @@ def load_schema_snapshot(path: Path) -> list[tuple[ServerConfig, list[ToolDefini
     - ``{"tools": [...]}`` (single server tools/list response)
     - ``[...]`` (bare list of tool definitions)
     """
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
     results: list[tuple[ServerConfig, list[ToolDefinition]]] = []
 
     def make_cfg(server_name: str) -> ServerConfig:
@@ -333,7 +400,7 @@ def load_baseline(
     include_clients: Collection[str] = (),
 ) -> dict[tuple[str, str], tuple[int, str | None]]:
     """Load baseline ``(server, tool) -> (tokens, schema_hash)`` from a JSON report or snapshot."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
     client_needles = tuple(name.strip().lower() for name in include_clients if name.strip())
     if isinstance(raw, dict) and isinstance(raw.get("servers"), list) and "summary" in raw:
         baseline: dict[tuple[str, str], tuple[int, str | None]] = {}
