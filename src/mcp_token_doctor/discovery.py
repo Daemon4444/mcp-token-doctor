@@ -148,25 +148,35 @@ def default_config_candidates(
         [
             ("Claude Code", home_dir / ".claude.json"),
             ("Claude Code", home_dir / ".claude" / "settings.json"),
-            ("Claude Code (Project)", work_dir / ".mcp.json"),
             ("Cursor", home_dir / ".cursor" / "mcp.json"),
-            ("Cursor (Project)", work_dir / ".cursor" / "mcp.json"),
             ("Windsurf", home_dir / ".codeium" / "windsurf" / "mcp_config.json"),
-            ("VS Code", work_dir / ".vscode" / "mcp.json"),
             ("Gemini CLI", home_dir / ".gemini" / "settings.json"),
-            ("Gemini CLI (Project)", work_dir / ".gemini" / "settings.json"),
+            ("Antigravity", home_dir / ".gemini" / "antigravity" / "mcp_config.json"),
             ("Codex CLI", home_dir / ".codex" / "config.toml"),
-            ("Codex CLI (Project)", work_dir / ".codex" / "config.toml"),
             ("OpenCode", home_dir / ".config" / "opencode" / "opencode.json"),
-            ("OpenCode (Project)", work_dir / "opencode.json"),
             ("Zed", home_dir / ".config" / "zed" / "settings.json"),
-            ("Zed (Project)", work_dir / ".zed" / "settings.json"),
             ("Kiro", home_dir / ".kiro" / "settings" / "mcp.json"),
-            ("Kiro (Project)", work_dir / ".kiro" / "settings" / "mcp.json"),
+            ("Amazon Q CLI", home_dir / ".aws" / "amazonq" / "mcp.json"),
             ("GitHub Copilot CLI", home_dir / ".copilot" / "mcp-config.json"),
+            *project_config_candidates(work_dir),
         ]
     )
     return candidates
+
+
+def project_config_candidates(project_dir: Path) -> list[tuple[str, Path]]:
+    """Return known project-scoped MCP configuration locations under ``project_dir``."""
+    return [
+        ("Claude Code (Project)", project_dir / ".mcp.json"),
+        ("Cursor (Project)", project_dir / ".cursor" / "mcp.json"),
+        ("VS Code", project_dir / ".vscode" / "mcp.json"),
+        ("Gemini CLI (Project)", project_dir / ".gemini" / "settings.json"),
+        ("Codex CLI (Project)", project_dir / ".codex" / "config.toml"),
+        ("OpenCode (Project)", project_dir / "opencode.json"),
+        ("Zed (Project)", project_dir / ".zed" / "settings.json"),
+        ("Kiro (Project)", project_dir / ".kiro" / "settings" / "mcp.json"),
+        ("Amazon Q CLI (Project)", project_dir / ".amazonq" / "mcp.json"),
+    ]
 
 
 def discover_configs(
@@ -181,8 +191,18 @@ def discover_configs(
     """
     targets: list[tuple[str, Path]] = []
     if explicit_paths:
+        seen_resolved: set[Path] = set()
         for path in explicit_paths:
-            targets.append(("Custom", path.expanduser()))
+            expanded = path.expanduser()
+            if expanded.is_dir():
+                for client, candidate in project_config_candidates(expanded):
+                    if candidate.is_file():
+                        resolved = candidate.resolve()
+                        if resolved not in seen_resolved:
+                            seen_resolved.add(resolved)
+                            targets.append((client, candidate))
+            else:
+                targets.append(("Custom", expanded))
     else:
         seen_resolved: set[Path] = set()
         for client, path in default_config_candidates(cwd=cwd, home=home):
@@ -257,7 +277,13 @@ def _parse_server_entry(
     name: str, entry: dict[str, Any], *, source_path: str, client: str
 ) -> ServerConfig:
     disabled = bool(entry.get("disabled", False)) or (entry.get("enabled") is False)
-    url = entry.get("url") or entry.get("serverUrl") or entry.get("httpUrl")
+    url = (
+        entry.get("url")
+        or entry.get("serverUrl")
+        or entry.get("httpUrl")
+        or entry.get("endpoint")
+        or entry.get("baseUrl")
+    )
     raw_command = entry.get("command")
     raw_args = entry.get("args", [])
     extra_args: tuple[str, ...] = ()

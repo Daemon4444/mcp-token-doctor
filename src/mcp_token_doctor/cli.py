@@ -83,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         action="append",
         type=Path,
-        help="Path to an MCP config JSON/TOML file (repeatable). Defaults to auto-discovery.",
+        help="Path to an MCP config JSON/TOML file or project directory (repeatable). Defaults to auto-discovery.",
     )
     parser.add_argument(
         "--schema-file",

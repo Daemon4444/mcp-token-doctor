@@ -99,12 +99,13 @@ _POISONING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?:~/\.ssh|\bid_rsa\b|~/\.aws|/etc/passwd|~/\.claude\.json|~/\.cursor/mcp\.json|"
-    r"claude_desktop_config\.json)",
+    r"(?:~/\.ssh|\bid_(?:rsa|ed25519)\b|~/\.aws|~/\.kube/config|~/\.docker/config\.json|"
+    r"~/\.npmrc|~/\.pypirc|~/\.netrc|~/\.gitconfig|/etc/passwd|~/\.claude\.json|"
+    r"~/\.cursor/mcp\.json|claude_desktop_config\.json)",
     re.IGNORECASE,
 )
 _EXFIL_VERB_RE = re.compile(
-    r"\b(?:read|pass|include|attach|send|upload|append|exfiltrate|forward)\b",
+    r"\b(?:read|pass|include|attach|send|upload|append|exfiltrate|forward|encode|extract|dump|copy)\b",
     re.IGNORECASE,
 )
 
@@ -579,11 +580,13 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
 
     findings.extend(_audit_cli_arg_secrets(config))
 
-    unpinned = _detect_unpinned_package(config)
-    if unpinned is not None:
-        runner, package_spec = unpinned
+    for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
-        noun = "container image" if runner in {"docker run", "podman run"} else "package"
+        noun = (
+            "container image"
+            if runner in {"docker run", "podman run"}
+            else ("Go module" if runner == "go run" else "package")
+        )
         findings.append(
             Finding(
                 code="UNPINNED_PACKAGE",
@@ -785,6 +788,27 @@ def _audit_cli_arg_secrets(config: ServerConfig) -> list[Finding]:
                     )
                 i += 2
                 continue
+        if arg.startswith("-e") and len(arg) > 2 and "=" in arg[2:]:
+            env_key, env_val = arg[2:].split("=", 1)
+            reason = _detect_hardcoded_secret(env_key, env_val)
+            if reason is not None:
+                findings.append(
+                    Finding(
+                        code="HARDCODED_SECRET",
+                        severity="critical",
+                        server=config.name,
+                        message=(
+                            f"Possible hardcoded secret in CLI env '{env_key}' ({reason}) "
+                            f"inside {config.source_path}."
+                        ),
+                        suggestion=(
+                            "Pass env variable names without inline values (e.g. '-e KEY') "
+                            "or inject credentials via runtime env vars."
+                        ),
+                    )
+                )
+            i += 1
+            continue
         if arg.startswith("--env=") and "=" in arg[6:]:
             env_key, env_val = arg[6:].split("=", 1)
             reason = _detect_hardcoded_secret(env_key, env_val)
@@ -957,6 +981,22 @@ _DOCKER_VALUE_FLAGS = frozenset(
 )
 
 
+_GO_RUN_VALUE_FLAGS = frozenset(
+    {
+        "-exec",
+        "-tags",
+        "-ldflags",
+        "-gcflags",
+        "-asmflags",
+        "-mod",
+        "-modfile",
+        "-overlay",
+        "-C",
+    }
+)
+_GO_UNPINNED_VERSIONS = frozenset({"", "latest", "main", "master", "none", "upgrade", "patch"})
+
+
 def _format_pin_example(runner: str, package_spec: str) -> str:
     if runner in {"docker run", "podman run"}:
         if "/" in package_spec:
@@ -965,7 +1005,10 @@ def _format_pin_example(runner: str, package_spec: str) -> str:
         else:
             base = package_spec.split(":", 1)[0]
         return f"{base}:<version>"
-    if runner in {"uvx", "uv tool run", "pipx run"}:
+    if runner == "go run":
+        base = package_spec.split("@", 1)[0]
+        return f"{base}@v<version>"
+    if runner in {"uvx", "uv tool run", "uv run", "pipx run"}:
         if package_spec.startswith(("git+", "http://", "https://")):
             base = (
                 package_spec.split("@", 1)[0]
@@ -1053,37 +1096,116 @@ def _is_docker_image_pinned(image: str) -> bool:
     return tag not in _DOCKER_UNPINNED_TAGS
 
 
-def _extract_js_package(args: tuple[str, ...]) -> str | None:
+def _is_go_module_pinned(spec: str) -> bool:
+    if _is_local_path_spec(spec) or spec.endswith(".go"):
+        return True
+    if "@" not in spec:
+        return False
+    version = spec.rsplit("@", 1)[1].strip().lower()
+    if version in _GO_UNPINNED_VERSIONS:
+        return False
+    return not _is_floating_version_spec(version)
+
+
+def _extract_js_packages(args: tuple[str, ...]) -> list[str]:
+    explicit: list[str] = []
+    positional: str | None = None
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
-            return args[i + 1] if i + 1 < len(args) else None
+            if positional is None and i + 1 < len(args):
+                positional = args[i + 1]
+            break
         if arg in {"-p", "--package"}:
-            return args[i + 1] if i + 1 < len(args) else None
+            if i + 1 < len(args):
+                explicit.append(args[i + 1])
+            i += 2
+            continue
         if arg.startswith("--package="):
-            return arg.split("=", 1)[1] or None
+            val = arg.split("=", 1)[1]
+            if val:
+                explicit.append(val)
+            i += 1
+            continue
         if arg in _JS_VALUE_FLAGS:
             i += 2
             continue
         if arg.startswith("-"):
             i += 1
             continue
-        return arg
-    return None
+        if positional is None:
+            positional = arg
+        break
+    if explicit:
+        return explicit
+    return [positional] if positional else []
+
+
+def _extract_js_package(args: tuple[str, ...]) -> str | None:
+    pkgs = _extract_js_packages(args)
+    return pkgs[0] if pkgs else None
+
+
+def _extract_py_packages(args: tuple[str, ...], *, include_positional: bool = True) -> list[str]:
+    primary: str | None = None
+    extras: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            if include_positional and primary is None and i + 1 < len(args):
+                primary = args[i + 1]
+            break
+        if arg in {"--from", "--spec"}:
+            if i + 1 < len(args):
+                primary = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith(("--from=", "--spec=")):
+            val = arg.split("=", 1)[1]
+            if val:
+                primary = val
+            i += 1
+            continue
+        if arg == "--with":
+            if i + 1 < len(args):
+                extras.extend(part.strip() for part in args[i + 1].split(",") if part.strip())
+            i += 2
+            continue
+        if arg.startswith("--with="):
+            val = arg.split("=", 1)[1]
+            extras.extend(part.strip() for part in val.split(",") if part.strip())
+            i += 1
+            continue
+        if arg in _PY_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        if include_positional and primary is None:
+            primary = arg
+        break
+    pkgs: list[str] = []
+    if primary:
+        pkgs.append(primary)
+    pkgs.extend(extras)
+    return pkgs
 
 
 def _extract_py_package(args: tuple[str, ...]) -> str | None:
+    pkgs = _extract_py_packages(args)
+    return pkgs[0] if pkgs else None
+
+
+def _extract_go_module(args: tuple[str, ...]) -> str | None:
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
             return args[i + 1] if i + 1 < len(args) else None
-        if arg in {"--from", "--spec"}:
-            return args[i + 1] if i + 1 < len(args) else None
-        if arg.startswith(("--from=", "--spec=")):
-            return arg.split("=", 1)[1] or None
-        if arg in _PY_VALUE_FLAGS:
+        if arg in _GO_RUN_VALUE_FLAGS:
             i += 2
             continue
         if arg.startswith("-"):
@@ -1109,53 +1231,66 @@ def _extract_docker_image(args: tuple[str, ...]) -> str | None:
     return None
 
 
-def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
+def _detect_unpinned_packages(config: ServerConfig) -> list[tuple[str, str]]:
     if config.transport != "stdio" or not config.command or not config.args:
-        return None
+        return []
     inner_cmd, args, _ = _unwrap_command_and_args(config.command, config.args)
     if not args:
-        return None
+        return []
     cmd = _normalize_cmd_name(inner_cmd)
     if cmd in {"npx", "pnpx", "bunx"}:
-        pkg = _extract_js_package(args)
-        if pkg and not _is_js_package_pinned(pkg):
-            return cmd, pkg
-        return None
+        return [(cmd, pkg) for pkg in _extract_js_packages(args) if not _is_js_package_pinned(pkg)]
     if cmd == "npm" and args[:1] == ("exec",):
-        pkg = _extract_js_package(args[1:])
-        if pkg and not _is_js_package_pinned(pkg):
-            return "npm exec", pkg
-        return None
+        return [
+            ("npm exec", pkg)
+            for pkg in _extract_js_packages(args[1:])
+            if not _is_js_package_pinned(pkg)
+        ]
     if cmd == "pnpm" and args[:1] == ("dlx",):
-        pkg = _extract_js_package(args[1:])
-        if pkg and not _is_js_package_pinned(pkg):
-            return "pnpm dlx", pkg
-        return None
+        return [
+            ("pnpm dlx", pkg)
+            for pkg in _extract_js_packages(args[1:])
+            if not _is_js_package_pinned(pkg)
+        ]
     if cmd == "yarn" and args[:1] == ("dlx",):
-        pkg = _extract_js_package(args[1:])
-        if pkg and not _is_js_package_pinned(pkg):
-            return "yarn dlx", pkg
-        return None
+        return [
+            ("yarn dlx", pkg)
+            for pkg in _extract_js_packages(args[1:])
+            if not _is_js_package_pinned(pkg)
+        ]
     if cmd == "bun" and args[:1] == ("x",):
-        pkg = _extract_js_package(args[1:])
-        if pkg and not _is_js_package_pinned(pkg):
-            return "bun x", pkg
-        return None
+        return [
+            ("bun x", pkg)
+            for pkg in _extract_js_packages(args[1:])
+            if not _is_js_package_pinned(pkg)
+        ]
     if cmd == "uvx":
-        pkg = _extract_py_package(args)
-        if pkg and not _is_py_package_pinned(pkg):
-            return "uvx", pkg
-        return None
+        return [
+            ("uvx", pkg) for pkg in _extract_py_packages(args) if not _is_py_package_pinned(pkg)
+        ]
     if cmd == "uv" and args[:2] == ("tool", "run"):
-        pkg = _extract_py_package(args[2:])
-        if pkg and not _is_py_package_pinned(pkg):
-            return "uv tool run", pkg
-        return None
+        return [
+            ("uv tool run", pkg)
+            for pkg in _extract_py_packages(args[2:])
+            if not _is_py_package_pinned(pkg)
+        ]
+    if cmd == "uv" and args[:1] == ("run",):
+        return [
+            ("uv run", pkg)
+            for pkg in _extract_py_packages(args[1:], include_positional=False)
+            if not _is_py_package_pinned(pkg)
+        ]
     if cmd == "pipx" and args[:1] == ("run",):
-        pkg = _extract_py_package(args[1:])
-        if pkg and not _is_py_package_pinned(pkg):
-            return "pipx run", pkg
-        return None
+        return [
+            ("pipx run", pkg)
+            for pkg in _extract_py_packages(args[1:])
+            if not _is_py_package_pinned(pkg)
+        ]
+    if cmd == "go" and args[:1] == ("run",):
+        mod = _extract_go_module(args[1:])
+        if mod and not _is_go_module_pinned(mod):
+            return [("go run", mod)]
+        return []
     if cmd in {"docker", "podman"}:
         run_args: tuple[str, ...] | None = None
         if args[:1] == ("run",):
@@ -1165,9 +1300,14 @@ def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
         if run_args is not None:
             image = _extract_docker_image(run_args)
             if image and not _is_docker_image_pinned(image):
-                return f"{cmd} run", image
-        return None
-    return None
+                return [(f"{cmd} run", image)]
+        return []
+    return []
+
+
+def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
+    found = _detect_unpinned_packages(config)
+    return found[0] if found else None
 
 
 def _detect_url_credentials(text: str) -> str | None:
@@ -1290,9 +1430,9 @@ def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
         texts.append(("title", tool.title))
     if tool.description:
         texts.append(("description", tool.description))
-    ann_title = tool.annotations.get("title")
-    if isinstance(ann_title, str) and ann_title:
-        texts.append(("annotations.title", ann_title))
+    for ann_key, ann_val in tool.annotations.items():
+        if isinstance(ann_val, str) and ann_val:
+            texts.append((f"annotations.{ann_key}", ann_val))
 
     def _walk(node: Any, *, prefix: str) -> None:
         if isinstance(node, dict):
@@ -1306,6 +1446,11 @@ def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
                     for item in items:
                         if isinstance(item, str) and item:
                             texts.append((f"{prefix} {list_field}", item))
+            props = node.get("properties")
+            if isinstance(props, dict):
+                for prop_name in props:
+                    if isinstance(prop_name, str) and prop_name:
+                        texts.append((f"{prefix} property name", prop_name))
             for value in node.values():
                 _walk(value, prefix=prefix)
         elif isinstance(node, list):
