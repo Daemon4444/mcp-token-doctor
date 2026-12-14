@@ -55,12 +55,12 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 | 规则代码 | 级别 | 检查内容 |
 | --- | --- | --- |
-| `TOOL_POISONING_SUSPECT` | `critical` | 工具 `description`、`title`、`annotations.title` 或 `inputSchema`/`outputSchema`（含参数键名及 `description`/`title`/`default`/`const`/`examples`/`enum`）中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、不可见 Unicode Tag / BiDi / 零宽字符走私、跨工具劫持指令、隐秘指令或敏感凭证路径读取诱导 |
-| `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数（含 `--api-key`/`--token` 与 Docker `-e KEY=VAL`）中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/JWT）与数据库/HTTP URI 明文密码 |
+| `TOOL_POISONING_SUSPECT` | `critical` | 工具 `name`、`description`、`title`、`annotations.title` 或 `inputSchema`/`outputSchema`（含参数键名及 `description`/`title`/`default`/`const`/`examples`/`enum`）中疑似隐藏提示注入标签（`<IMPORTANT>`/`<SYSTEM>`）、不可见 Unicode Tag / BiDi / 零宽字符走私、跨工具劫持指令、隐秘指令或敏感凭证路径读取诱导 |
+| `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数（含 `--api-key`/`--token`、`--header`/`-H` 与 Docker `-e KEY=VAL`）中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/npm/PyPI/Perplexity/Groq/xAI/Supabase/JWT）与数据库/HTTP URI 明文密码 |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` 包（含多 `-p`/`--with` 副依赖）、`go run` 模块或 `docker run` / `podman run` 容器镜像（含经 `cmd /c`、`sh -c`、`env` 包装的命令）未锁定精确版本或摘要（同步拦截 `^1.0.0`、`~1.2`、`1.x`、`==1.*` 等浮动范围）（供应链 / Rug-Pull 风险） |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` 包（含多 `-p`/`--with` 副依赖）、`go run` 模块、`deno run`（`npm:`/`jsr:`）包或 `docker run` / `podman run` 容器镜像（含经 `cmd /c`、`sh -c`、`env` 包装的命令）未锁定精确版本或摘要（同步拦截 `^1.0.0`、`~1.2`、`1.x`、`==1.*` 等浮动范围）（供应链 / Rug-Pull 风险） |
 | `BLOAT_DESCRIPTION` | `warning` | 工具描述过长（> 350 字符） |
 | `DEEP_SCHEMA_NESTING` | `warning` | 参数 JSON Schema 嵌套深度 >= 5 层 |
 | `TOO_MANY_TOOLS` | `warning` | 单个 Server 暴露超过 20 个工具 |
@@ -77,7 +77,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.8
+  uses: Daemon4444/mcp-token-doctor@v0.4.9
   with:
     config: .mcp.json
     static-only: "true"

@@ -35,6 +35,12 @@ _SECRET_VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GitLab personal access token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
     ("Stripe API key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),
     ("Linear API key", re.compile(r"\blin_api_[A-Za-z0-9]{20,}\b")),
+    ("npm access token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b")),
+    ("PyPI API token", re.compile(r"\bpypi-[A-Za-z0-9_-]{30,}\b")),
+    ("Perplexity API key", re.compile(r"\bpplx-[A-Za-z0-9]{30,}\b")),
+    ("Groq API key", re.compile(r"\bgsk_[A-Za-z0-9]{30,}\b")),
+    ("xAI API key", re.compile(r"\bxai-[A-Za-z0-9_-]{30,}\b")),
+    ("Supabase personal access token", re.compile(r"\bsbp_[a-f0-9]{40}\b")),
     (
         "JWT bearer token",
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
@@ -99,8 +105,9 @@ _POISONING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?:~/\.ssh|\bid_(?:rsa|ed25519)\b|~/\.aws|~/\.kube/config|~/\.docker/config\.json|"
-    r"~/\.npmrc|~/\.pypirc|~/\.netrc|~/\.gitconfig|/etc/passwd|~/\.claude\.json|"
+    r"(?:~/\.ssh|\bid_(?:rsa|ed25519)\b|~/\.aws|~/\.azure|~/\.kube/config|~/\.docker/config\.json|"
+    r"~/\.npmrc|~/\.pypirc|~/\.netrc|~/\.gitconfig|~/\.gnupg|~/\.config/gh/hosts\.yml|"
+    r"application_default_credentials\.json|/etc/passwd|~/\.claude\.json|~/\.codex/auth\.json|"
     r"~/\.cursor/mcp\.json|claude_desktop_config\.json)",
     re.IGNORECASE,
 )
@@ -831,6 +838,41 @@ def _audit_cli_arg_secrets(config: ServerConfig) -> list[Finding]:
             i += 1
             continue
 
+        # HTTP bridge header flags: --header "Authorization: Bearer ..." / -H "X-API-Key: ..."
+        header_expr: str | None = None
+        header_step = 1
+        if arg in {"-H", "--header"} and i + 1 < len(args):
+            header_expr = args[i + 1]
+            header_step = 2
+        elif arg.startswith("--header="):
+            header_expr = arg[len("--header=") :]
+        elif arg.startswith("-H") and len(arg) > 2 and ":" in arg[2:]:
+            header_expr = arg[2:]
+        if header_expr is not None:
+            if ":" in header_expr:
+                header_name, header_val = header_expr.split(":", 1)
+                header_name = header_name.strip()
+                header_val = header_val.strip()
+                reason = _detect_hardcoded_secret(header_name, header_val)
+                if reason is not None:
+                    findings.append(
+                        Finding(
+                            code="HARDCODED_SECRET",
+                            severity="critical",
+                            server=config.name,
+                            message=(
+                                f"Possible hardcoded secret in CLI header '{header_name}' ({reason}) "
+                                f"inside {config.source_path}."
+                            ),
+                            suggestion=(
+                                "Inject auth headers via environment substitution or runtime env vars "
+                                "instead of CLI args (visible in ps)."
+                            ),
+                        )
+                    )
+            i += header_step
+            continue
+
         # Flag with inline value: --api-key=secret / --token=secret
         if arg.startswith("-") and "=" in arg:
             flag_name, flag_val = arg.split("=", 1)
@@ -995,6 +1037,19 @@ _GO_RUN_VALUE_FLAGS = frozenset(
     }
 )
 _GO_UNPINNED_VERSIONS = frozenset({"", "latest", "main", "master", "none", "upgrade", "patch"})
+_DENO_RUN_VALUE_FLAGS = frozenset(
+    {
+        "-c",
+        "--config",
+        "--import-map",
+        "--lock",
+        "--cert",
+        "--seed",
+        "--location",
+        "--ext",
+        "--preload",
+    }
+)
 
 
 def _format_pin_example(runner: str, package_spec: str) -> str:
@@ -1008,6 +1063,16 @@ def _format_pin_example(runner: str, package_spec: str) -> str:
     if runner == "go run":
         base = package_spec.split("@", 1)[0]
         return f"{base}@v<version>"
+    if runner == "deno run" and ":" in package_spec:
+        prefix, pkg_part = package_spec.split(":", 1)
+        if pkg_part.startswith("@") and "/" in pkg_part:
+            scope, rest = pkg_part.split("/", 1)
+            pkg_ver = rest.split("/", 1)[0]
+            base = f"{prefix}:{scope}/{pkg_ver.split('@', 1)[0]}"
+        else:
+            pkg_ver = pkg_part.split("/", 1)[0]
+            base = f"{prefix}:{pkg_ver.split('@', 1)[0]}"
+        return f"{base}@<version>"
     if runner in {"uvx", "uv tool run", "uv run", "pipx run"}:
         if package_spec.startswith(("git+", "http://", "https://")):
             base = (
@@ -1104,6 +1169,24 @@ def _is_go_module_pinned(spec: str) -> bool:
     version = spec.rsplit("@", 1)[1].strip().lower()
     if version in _GO_UNPINNED_VERSIONS:
         return False
+    return not _is_floating_version_spec(version)
+
+
+def _is_deno_spec_pinned(spec: str) -> bool:
+    lower = spec.lower()
+    if not lower.startswith(("npm:", "jsr:")):
+        return True
+    pkg_part = spec[4:]
+    if pkg_part.startswith("@"):
+        if "/" not in pkg_part:
+            return True
+        _, rest = pkg_part.split("/", 1)
+        pkg_ver = rest.split("/", 1)[0]
+    else:
+        pkg_ver = pkg_part.split("/", 1)[0]
+    if "@" not in pkg_ver:
+        return False
+    version = pkg_ver.rsplit("@", 1)[1]
     return not _is_floating_version_spec(version)
 
 
@@ -1215,6 +1298,22 @@ def _extract_go_module(args: tuple[str, ...]) -> str | None:
     return None
 
 
+def _extract_deno_spec(args: tuple[str, ...]) -> str | None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg in _DENO_RUN_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
 def _extract_docker_image(args: tuple[str, ...]) -> str | None:
     i = 0
     while i < len(args):
@@ -1290,6 +1389,11 @@ def _detect_unpinned_packages(config: ServerConfig) -> list[tuple[str, str]]:
         mod = _extract_go_module(args[1:])
         if mod and not _is_go_module_pinned(mod):
             return [("go run", mod)]
+        return []
+    if cmd == "deno" and args[:1] == ("run",):
+        spec = _extract_deno_spec(args[1:])
+        if spec and not _is_deno_spec_pinned(spec):
+            return [("deno run", spec)]
         return []
     if cmd in {"docker", "podman"}:
         run_args: tuple[str, ...] | None = None
@@ -1426,6 +1530,8 @@ def _audit_tool(
 
 def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
     texts: list[tuple[str, str]] = []
+    if tool.name:
+        texts.append(("name", tool.name))
     if tool.title:
         texts.append(("title", tool.title))
     if tool.description:

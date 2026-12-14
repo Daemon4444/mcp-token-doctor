@@ -58,12 +58,12 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 | Code | Severity | What it catches |
 | --- | --- | --- |
-| `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), invisible Unicode tag / BiDi / zero-width smuggling, cross-tool hijacking directives, stealth directives, or credential-path exfiltration lures inside tool `description`, `title`, `annotations.title`, and `inputSchema`/`outputSchema` property names and `description`/`title`/`default`/`const`/`examples`/`enum` |
-| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, JWTs), embedded DB/HTTP URI passwords, and inline CLI flag / Docker `-e KEY=VAL` secrets stored in `env`, `headers`, `url`, or `args` |
+| `TOOL_POISONING_SUSPECT` | `critical` | Hidden prompt-injection tags (`<IMPORTANT>`, `<SYSTEM>`), invisible Unicode tag / BiDi / zero-width smuggling, cross-tool hijacking directives, stealth directives, or credential-path exfiltration lures inside tool `name`, `description`, `title`, `annotations.title`, and `inputSchema`/`outputSchema` property names and `description`/`title`/`default`/`const`/`examples`/`enum` |
+| `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, `npm_`, `pypi-`, `pplx-`, `gsk_`, `xai-`, `sbp_`, JWTs), embedded DB/HTTP URI passwords, and inline CLI flag / `--header` (`-H`) / Docker `-e KEY=VAL` secrets stored in `env`, `headers`, `url`, or `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
-| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` packages (including secondary `-p`/`--with` deps), `go run` modules, or `docker run` / `podman run` container images (including `cmd /c`, `sh -c`, and `env`-wrapped commands) invoked without an exact pinned version or digest (flags floating ranges like `^1.0.0`, `~1.2`, `1.x`, `==1.*`) (supply-chain / rug-pull risk) |
+| `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` packages (including secondary `-p`/`--with` deps), `go run` modules, `deno run` (`npm:`/`jsr:`) packages, or `docker run` / `podman run` container images (including `cmd /c`, `sh -c`, and `env`-wrapped commands) invoked without an exact pinned version or digest (flags floating ranges like `^1.0.0`, `~1.2`, `1.x`, `==1.*`) (supply-chain / rug-pull risk) |
 | `BLOAT_DESCRIPTION` | `warning` | Tool description longer than 350 characters |
 | `DEEP_SCHEMA_NESTING` | `warning` | Input JSON Schema nested 5+ levels deep |
 | `TOO_MANY_TOOLS` | `warning` | Single server exposing > 20 tools |
@@ -80,7 +80,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.8
+  uses: Daemon4444/mcp-token-doctor@v0.4.9
   with:
     config: .mcp.json
     static-only: "true"
