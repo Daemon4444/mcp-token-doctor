@@ -1853,3 +1853,112 @@ def test_tool_name_unicode_spoofing_and_extended_credential_paths():
     assert "gcp_cred_exfil" in poisoned
     assert "codex_auth_exfil" in poisoned
     assert "benign_gh_docs" not in poisoned
+
+
+def test_positional_config_paths_and_fail_on_warning(tmp_path: Path, capsys):
+    cfg1 = tmp_path / ".mcp.json"
+    cfg1.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "unpinned-srv": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg2 = tmp_path / "extra.json"
+    cfg2.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "pinned-srv": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-memory@2025.4.25"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Positional paths work like --config and --fail-on-warning exits 2 on UNPINNED_PACKAGE
+    rc_warn = main(["--static-only", "--fail-on-warning", "--format", "json", str(cfg1), str(cfg2)])
+    assert rc_warn == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert {s["name"] for s in payload["servers"]} == {"unpinned-srv", "pinned-srv"}
+    assert any(f["code"] == "UNPINNED_PACKAGE" for f in payload["findings"])
+
+    # --fail-on-critical alone does NOT fail on warnings
+    rc_crit = main(["--static-only", "--fail-on-critical", str(cfg1)])
+    assert rc_crit == 0
+    capsys.readouterr()
+
+    # Suppressing UNPINNED_PACKAGE via --ignore-rule lets --fail-on-warning pass
+    rc_ignored = main(
+        [
+            "--static-only",
+            "--fail-on-warning",
+            "--ignore-rule",
+            "UNPINNED_PACKAGE",
+            str(cfg1),
+        ]
+    )
+    assert rc_ignored == 0
+    capsys.readouterr()
+
+    # Clean pinned config passes --fail-on-warning
+    rc_clean = main(["--static-only", "--fail-on-warning", str(cfg2)])
+    assert rc_clean == 0
+    capsys.readouterr()
+
+
+def test_list_rules_table_and_json(capsys):
+    from mcp_token_doctor.reporter import RULE_CATALOG
+
+    rc_table = main(["--list-rules"])
+    assert rc_table == 0
+    table_out = capsys.readouterr().out
+    assert "RULE" in table_out and "SEVERITY" in table_out
+    for code, _sev, _desc, _tags in RULE_CATALOG:
+        assert code in table_out
+
+    rc_json = main(["--list-rules", "--format", "json"])
+    assert rc_json == 0
+    rules = json.loads(capsys.readouterr().out)
+    assert [r["code"] for r in rules] == [code for code, *_ in RULE_CATALOG]
+    assert all("severity" in r and "description" in r and "tags" in r for r in rules)
+
+
+def test_pre_commit_hooks_manifest_and_file_regex():
+    import re
+
+    hooks_path = Path(__file__).resolve().parents[1] / ".pre-commit-hooks.yaml"
+    content = hooks_path.read_text(encoding="utf-8")
+    assert "id: mcp-token-doctor-static" in content
+    assert "id: mcp-token-doctor-strict" in content
+    assert "--fail-on-critical" in content
+    assert "--fail-on-warning" in content
+
+    matches = re.findall(r"files:\s*'([^']+)'", content)
+    assert len(matches) == 2
+    pattern = re.compile(matches[0])
+
+    for should_match in (
+        ".mcp.json",
+        "subdir/.mcp.json",
+        ".cursor/mcp.json",
+        ".vscode/mcp.json",
+        ".amazonq/mcp.json",
+        ".roo/mcp.json",
+        ".codex/config.toml",
+        ".kiro/settings/mcp.json",
+        "opencode.json",
+    ):
+        assert pattern.search(should_match), f"expected pre-commit regex to match {should_match}"
+
+    for should_skip in ("package.json", "README.md", "src/mcp_config.py", "configs/settings.json"):
+        assert not pattern.search(should_skip), f"did not expect regex to match {should_skip}"

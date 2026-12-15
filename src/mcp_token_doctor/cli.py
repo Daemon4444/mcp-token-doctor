@@ -24,6 +24,8 @@ from mcp_token_doctor.models import ServerConfig, ToolDefinition
 from mcp_token_doctor.reporter import (
     render_json,
     render_markdown,
+    render_rules_json,
+    render_rules_table,
     render_sarif,
     render_terminal,
     should_use_color,
@@ -77,6 +79,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Diagnose MCP server context token bloat, tool poisoning, rug-pull schema drift, "
             "startup latency, and hardcoded config secrets."
         ),
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="Optional MCP config file or project directory path(s) (shorthand for --config; compatible with pre-commit).",
     )
     parser.add_argument(
         "-c",
@@ -194,6 +202,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 2 if any critical finding is detected (for CI).",
     )
     parser.add_argument(
+        "--fail-on-warning",
+        action="store_true",
+        help="Exit with code 2 if any warning or critical finding is detected (e.g. UNPINNED_PACKAGE).",
+    )
+    parser.add_argument(
+        "--list-rules",
+        action="store_true",
+        help="Print all diagnostic rule codes, severities, and descriptions (supports --format json) and exit.",
+    )
+    parser.add_argument(
         "--no-color",
         action="store_true",
         help="Disable ANSI colors in terminal output.",
@@ -210,6 +228,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.list_rules:
+        print(render_rules_json() if args.format == "json" else render_rules_table())
+        return 0
 
     if args.context_window <= 0:
         parser.error("--context-window must be a positive integer")
@@ -271,7 +293,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         entries = [(cfg, tools, None, None, False) for cfg, tools in snapshots]
     else:
-        servers, parse_warnings = discover_configs(args.config)
+        explicit_configs = [*(args.config or ()), *(args.paths or ())]
+        servers, parse_warnings = discover_configs(explicit_configs or None)
         for warning in parse_warnings:
             print(f"Warning: {warning}", file=sys.stderr)
         if not servers:
@@ -406,6 +429,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fail_on_drift and report.diff is not None and report.diff.drifted_tools > 0:
         return 2
     if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
+        return 2
+    if args.fail_on_warning and any(f.severity in {"critical", "warning"} for f in report.findings):
         return 2
     return 0
 

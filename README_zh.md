@@ -77,7 +77,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.9
+  uses: Daemon4444/mcp-token-doctor@v0.5.0
   with:
     config: .mcp.json
     static-only: "true"
@@ -93,6 +93,17 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
     sarif_file: mcp-audit.sarif
 ```
 
+原生 `pre-commit` 钩子（提交前拦截明文密钥、明文 `http://` 与未锁版本包）：
+
+```yaml
+repos:
+  - repo: https://github.com/Daemon4444/mcp-token-doctor
+    rev: v0.5.0
+    hooks:
+      - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
+      # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包
+```
+
 CLI 锁文件防篡改与 PR 门禁用法：
 
 ```bash
@@ -102,8 +113,11 @@ mcp-token-doctor --export-schema mcp-lock.json
 # 2. 防 Rug-Pull：任何工具增删或描述/参数哈希变化（哪怕 Token 差值为 0）均返回退出码 2 并产出 SARIF 告警
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json --fail-on-drift --format sarif --output drift.sarif
 
-# 3. 仅静态扫描项目 .mcp.json，发现明文密钥返回退出码 2
-mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
+# 3. 仅静态扫描项目 .mcp.json（支持位置参数与 --fail-on-warning 拦截未锁版本包）
+mcp-token-doctor --static-only --fail-on-warning .mcp.json
+
+# 查看全部诊断规则代码与严重级别（支持 --format json）
+mcp-token-doctor --list-rules
 
 # 4. 对比 PR 快照与基线，若 Token 增量超过 300 或出现 critical 安全项则返回退出码 2
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json \

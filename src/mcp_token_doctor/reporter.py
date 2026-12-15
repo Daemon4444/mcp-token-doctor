@@ -40,64 +40,121 @@ _SEVERITY_TO_SARIF_LEVEL: dict[Severity, str] = {
     "info": "note",
 }
 
-_SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
-    "TOOL_POISONING_SUSPECT": (
+RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    (
+        "TOOL_POISONING_SUSPECT",
+        "critical",
         "Tool or parameter description contains suspected prompt-injection or exfiltration directives.",
         ("security", "mcp", "prompt-injection"),
     ),
-    "HARDCODED_SECRET": (
+    (
+        "HARDCODED_SECRET",
+        "critical",
         "Hardcoded API key or secret token detected in MCP server configuration.",
         ("security", "mcp", "secrets"),
     ),
-    "INSECURE_HTTP_URL": (
+    (
+        "INSECURE_HTTP_URL",
+        "critical",
         "Remote MCP server uses unencrypted http:// transport.",
         ("security", "mcp", "transport"),
     ),
-    "UNPINNED_PACKAGE": (
-        "MCP server runs an unpinned npx/uvx/pipx package or Docker image vulnerable to silent supply-chain changes.",
-        ("security", "mcp", "supply-chain"),
-    ),
-    "SCHEMA_DRIFT": (
-        "MCP tool definition was added, removed, or mutated relative to the locked baseline (possible rug-pull).",
-        ("security", "mcp", "supply-chain", "rug-pull"),
-    ),
-    "BLOAT_TOOL_TOKENS": (
+    (
+        "BLOAT_TOOL_TOKENS",
+        "critical/warning",
         "Single MCP tool schema consumes excessive context-window tokens.",
         ("mcp", "token-efficiency"),
     ),
-    "BLOAT_DESCRIPTION": (
+    (
+        "SCHEMA_DRIFT",
+        "warning",
+        "MCP tool definition was added, removed, or mutated relative to the locked baseline (possible rug-pull).",
+        ("security", "mcp", "supply-chain", "rug-pull"),
+    ),
+    (
+        "UNPINNED_PACKAGE",
+        "warning",
+        "MCP server runs an unpinned npx/uvx/pipx/go/deno package or Docker image vulnerable to silent supply-chain changes.",
+        ("security", "mcp", "supply-chain"),
+    ),
+    (
+        "BLOAT_DESCRIPTION",
+        "warning",
         "MCP tool description is overly verbose and bloats prompt context.",
         ("mcp", "token-efficiency"),
     ),
-    "DEEP_SCHEMA_NESTING": (
+    (
+        "DEEP_SCHEMA_NESTING",
+        "warning",
         "MCP tool input JSON Schema is deeply nested.",
         ("mcp", "schema-quality"),
     ),
-    "TOO_MANY_TOOLS": (
+    (
+        "TOO_MANY_TOOLS",
+        "warning",
         "Single MCP server exposes too many tools.",
         ("mcp", "token-efficiency"),
     ),
-    "TOTAL_TOOL_OVERLOAD": (
+    (
+        "TOTAL_TOOL_OVERLOAD",
+        "warning",
         "Workspace exposes too many active MCP tools across servers.",
         ("mcp", "token-efficiency"),
     ),
-    "DUPLICATE_TOOL_NAME": (
+    (
+        "DUPLICATE_TOOL_NAME",
+        "warning",
         "Multiple MCP servers advertise the same tool name.",
         ("mcp", "reliability"),
     ),
-    "SLOW_STARTUP": (
+    (
+        "SLOW_STARTUP",
+        "warning",
         "MCP server initialization and tools/list exceeded latency threshold.",
         ("mcp", "performance"),
     ),
-    "MISSING_DESCRIPTION": (
-        "MCP tool is missing a description.",
-        ("mcp", "schema-quality"),
-    ),
-    "SERVER_INSPECT_FAILED": (
+    (
+        "SERVER_INSPECT_FAILED",
+        "warning",
         "MCP server could not be initialized or queried for tools/list.",
         ("mcp", "reliability"),
     ),
+    (
+        "MISSING_DESCRIPTION",
+        "info",
+        "MCP tool is missing a description.",
+        ("mcp", "schema-quality"),
+    ),
+)
+
+_SARIF_RULE_METADATA: dict[str, tuple[str, tuple[str, ...]]] = {
+    code: (description, tags) for code, _severity, description, tags in RULE_CATALOG
 }
+
+
+def render_rules_json() -> str:
+    payload = [
+        {
+            "code": code,
+            "severity": severity,
+            "description": description,
+            "tags": list(tags),
+        }
+        for code, severity, description, tags in RULE_CATALOG
+    ]
+    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def render_rules_table() -> str:
+    code_w = max(len(code) for code, *_ in RULE_CATALOG)
+    sev_w = max(len(severity) for _code, severity, *_ in RULE_CATALOG)
+    lines = [
+        f"{'RULE':<{code_w}}  {'SEVERITY':<{sev_w}}  DESCRIPTION",
+        f"{'-' * code_w}  {'-' * sev_w}  {'-' * 11}",
+    ]
+    for code, severity, description, _tags in RULE_CATALOG:
+        lines.append(f"{code:<{code_w}}  {severity:<{sev_w}}  {description}")
+    return "\n".join(lines)
 
 
 def _normalize_sarif_uri(raw_path: str | None) -> str:

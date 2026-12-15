@@ -1,0 +1,13 @@
+- id: mcp-token-doctor-static
+  name: mcp-token-doctor (static security check)
+  description: Block hardcoded secrets and insecure plaintext http:// URLs in MCP config files before commit.
+  entry: mcp-token-doctor --static-only --fail-on-critical
+  language: python
+  files: '(^|/)(\.mcp\.json|opencode\.json|(\.cursor|\.vscode|\.amazonq|\.roo)/mcp\.json|\.codex/config\.toml|\.kiro/settings/mcp\.json)$'
+
+- id: mcp-token-doctor-strict
+  name: mcp-token-doctor (strict static + supply-chain pinning)
+  description: Block hardcoded secrets, insecure http:// URLs, and unpinned npx/uvx/docker MCP packages before commit.
+  entry: mcp-token-doctor --static-only --fail-on-warning
+  language: python
+  files: '(^|/)(\.mcp\.json|opencode\.json|(\.cursor|\.vscode|\.amazonq|\.roo)/mcp\.json|\.codex/config\.toml|\.kiro/settings/mcp\.json)$'

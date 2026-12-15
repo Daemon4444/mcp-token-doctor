@@ -80,7 +80,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.4.9
+  uses: Daemon4444/mcp-token-doctor@v0.5.0
   with:
     config: .mcp.json
     static-only: "true"
@@ -96,6 +96,19 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
     sarif_file: mcp-audit.sarif
 ```
 
+## Pre-commit Hooks (Block Secrets & Unpinned Packages Before Commit)
+
+Add to `.pre-commit-config.yaml` (zero external dependencies):
+
+```yaml
+repos:
+  - repo: https://github.com/Daemon4444/mcp-token-doctor
+    rev: v0.5.0
+    hooks:
+      - id: mcp-token-doctor-static   # blocks hardcoded secrets & http:// URLs
+      # - id: mcp-token-doctor-strict # also blocks unpinned npx/uvx/docker packages
+```
+
 ## CLI CI Gates & Rug-Pull Lockfile Verification
 
 ```bash
@@ -106,7 +119,10 @@ mcp-token-doctor --export-schema mcp-lock.json
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json --fail-on-drift --format sarif --output drift.sarif
 
 # 3. Check project .mcp.json for leaked secrets & unpinned packages without spawning servers
-mcp-token-doctor --config .mcp.json --static-only --fail-on-critical
+mcp-token-doctor --static-only --fail-on-warning .mcp.json
+
+# List all diagnostic rule codes & severities (text or JSON)
+mcp-token-doctor --list-rules
 
 # 4. Diff PR schema changes against baseline and fail if overhead grows by > 300 tokens
 mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json \

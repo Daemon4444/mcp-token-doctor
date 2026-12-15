@@ -77,6 +77,10 @@ inputs:
     description: "Fail with exit code 2 if any critical finding is detected."
     required: false
     default: "false"
+  fail-on-warning:
+    description: "Fail with exit code 2 if any warning or critical finding is detected."
+    required: false
+    default: "false"
 
 outputs:
   report-path:
@@ -109,6 +113,7 @@ runs:
         INPUT_FAIL_ON_INCREASE: ${{ inputs.fail-on-increase }}
         INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
         INPUT_FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical }}
+        INPUT_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
       run: |
         python3 - <<'PY'
         import os
@@ -170,6 +175,8 @@ runs:
             cmd.append("--fail-on-drift")
         if is_true(os.environ.get("INPUT_FAIL_ON_CRITICAL", "")):
             cmd.append("--fail-on-critical")
+        if is_true(os.environ.get("INPUT_FAIL_ON_WARNING", "")):
+            cmd.append("--fail-on-warning")
 
         want_summary = is_true(os.environ.get("INPUT_STEP_SUMMARY", "")) and bool(
             os.environ.get("GITHUB_STEP_SUMMARY")
