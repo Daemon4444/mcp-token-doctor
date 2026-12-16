@@ -23,7 +23,7 @@ Connecting 5–10 MCP servers in **Claude Code**, **Cursor**, **Windsurf**, **Cl
 - **Zero runtime dependencies & cross-platform** — pure Python 3.10+ stdlib on macOS, Linux, and Windows (automatically uses `tiktoken` if installed, otherwise uses a JSON-calibrated BPE estimator).
 - **Auto-discovers client configs** — Claude Desktop, Claude Code (`~/.claude.json`, `.mcp.json`), Cursor, Windsurf, VS Code & VS Code Insiders (workspace & user `mcp.json`), Gemini CLI (`~/.gemini/settings.json`, including `httpUrl`), Codex CLI (`~/.codex/config.toml` & `.codex/config.toml`), OpenCode (`opencode.json`, including `{env:VAR}` placeholders), Zed (`context_servers`), Kiro (`~/.kiro/settings/mcp.json`), Amazon Q CLI (`~/.aws/amazonq/mcp.json` & `.amazonq/mcp.json`), Antigravity (`~/.gemini/antigravity/mcp_config.json`), Cline, Roo Code, and GitHub Copilot CLI (`~/.copilot/mcp-config.json`), plus `--config <dir>` project directory scanning.
 - **Live, static, filtered & offline modes** — inspect real `stdio` / Streamable `http` (streaming SSE & `MCP-Protocol-Version`) MCP servers, scope runs with `--client`, `--server`, and `--exclude-server`, run `--static-only` without spawning processes, or export/load snapshots with `--export-schema` / `--schema-file`.
-- **Rug-pull schema drift detection & CI gates** — hashes every tool's canonical definition (SHA-256, including MCP 2025 `title` / `annotations` / `outputSchema`) to catch even 0-token-delta mutations as `SCHEMA_DRIFT` findings (exported into SARIF 2.1.0 & gated via `--diff lock.json --fail-on-drift`), suppresses noisy rules with `--ignore-rule`, writes reports with `-o / --output` and `--markdown-summary`, and ships a ready-to-use **GitHub Action** with optional `$GITHUB_STEP_SUMMARY`.
+- **Rug-pull schema drift detection, project policies & CI gates** — hashes every tool's canonical definition (SHA-256, including MCP 2025 `title` / `annotations` / `outputSchema`) to catch even 0-token-delta mutations as `SCHEMA_DRIFT` findings (exported into SARIF 2.1.0 & gated via `--diff lock.json --fail-on-drift`), supports shared project policy files (`.mcp-token-doctor.toml`, `.mcp-token-doctor.json`, or `pyproject.toml` `[tool.mcp-token-doctor]`), writes reports with `-o / --output` and `--markdown-summary`, and ships a ready-to-use **GitHub Action** with optional `$GITHUB_STEP_SUMMARY`.
 
 ---
 
@@ -74,13 +74,31 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 ---
 
+## Project Policy File (`.mcp-token-doctor.toml` / `pyproject.toml`)
+
+Share token budgets, rule suppressions, and CI gate thresholds across local runs, pre-commit hooks, and GitHub Actions without repeating flags. `mcp-token-doctor` auto-discovers `.mcp-token-doctor.toml`, `.mcp-token-doctor.json` (JSONC supported, Python 3.10+), or `[tool.mcp-token-doctor]` in `pyproject.toml` (override with `--policy <path>` or disable with `--no-policy`):
+
+```toml
+# .mcp-token-doctor.toml (or [tool.mcp-token-doctor] in pyproject.toml)
+context_window = 128000
+exclude_servers = ["local-dev"]
+ignore_rules = ["MISSING_DESCRIPTION"]
+fail_over = 8000
+fail_on_drift = true
+fail_on_critical = true
+```
+
+CLI flags always override scalar policy defaults and merge with list options (`ignore_rules`, `exclude_servers`).
+
+---
+
 ## GitHub Action (Zero-Setup CI & Code Scanning)
 
 Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dependencies, runs offline in < 1 second):
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.0
+  uses: Daemon4444/mcp-token-doctor@v0.5.1
   with:
     config: .mcp.json
     static-only: "true"
@@ -103,7 +121,7 @@ Add to `.pre-commit-config.yaml` (zero external dependencies):
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.0
+    rev: v0.5.1
     hooks:
       - id: mcp-token-doctor-static   # blocks hardcoded secrets & http:// URLs
       # - id: mcp-token-doctor-strict # also blocks unpinned npx/uvx/docker packages
@@ -135,8 +153,8 @@ mcp-token-doctor --config .mcp.json --static-only --format sarif \
 
 Exit codes:
 - `0` — Audit succeeded within configured budgets
-- `1` — Configuration / input / filter error
-- `2` — Budget exceeded (`--fail-over`), token growth exceeded (`--fail-on-increase`), schema drift detected (`--fail-on-drift`), or critical finding detected (`--fail-on-critical`)
+- `1` — Configuration / policy / input / filter error
+- `2` — Budget exceeded (`--fail-over`), token growth exceeded (`--fail-on-increase`), schema drift detected (`--fail-on-drift`), critical finding detected (`--fail-on-critical`), or warning/critical finding detected (`--fail-on-warning`)
 
 ---
 

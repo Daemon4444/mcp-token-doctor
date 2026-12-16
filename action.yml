@@ -9,6 +9,14 @@ inputs:
     description: "Comma- or newline-separated MCP config file path(s) (e.g. .mcp.json)."
     required: false
     default: ""
+  policy:
+    description: "Optional path to a project policy file (.mcp-token-doctor.toml, .mcp-token-doctor.json, or pyproject.toml)."
+    required: false
+    default: ""
+  no-policy:
+    description: "Ignore auto-discovered project policy files in the working directory."
+    required: false
+    default: "false"
   schema-file:
     description: "Path to an offline MCP tool schema snapshot JSON file."
     required: false
@@ -54,13 +62,13 @@ inputs:
     required: false
     default: ""
   context-window:
-    description: "Target LLM context window size in tokens."
+    description: "Target LLM context window size in tokens (defaults to policy file or 200000)."
     required: false
-    default: "200000"
+    default: ""
   top:
-    description: "Number of heaviest tools to include in terminal/markdown tables."
+    description: "Number of heaviest tools to include in terminal/markdown tables (defaults to policy file or 8)."
     required: false
-    default: "8"
+    default: ""
   fail-over:
     description: "Fail with exit code 2 if total MCP tool tokens exceed this threshold."
     required: false
@@ -96,6 +104,8 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_NO_POLICY: ${{ inputs.no-policy }}
         INPUT_SCHEMA_FILE: ${{ inputs.schema-file }}
         INPUT_DIFF: ${{ inputs.diff }}
         INPUT_STATIC_ONLY: ${{ inputs.static-only }}
@@ -142,6 +152,10 @@ runs:
         cmd = [sys.executable, "-m", "mcp_token_doctor"]
         for cfg in split_list(os.environ.get("INPUT_CONFIG", "")):
             cmd.extend(["--config", cfg])
+        if policy := os.environ.get("INPUT_POLICY", "").strip():
+            cmd.extend(["--policy", policy])
+        if is_true(os.environ.get("INPUT_NO_POLICY", "")):
+            cmd.append("--no-policy")
         if schema_file := os.environ.get("INPUT_SCHEMA_FILE", "").strip():
             cmd.extend(["--schema-file", schema_file])
         if diff := os.environ.get("INPUT_DIFF", "").strip():

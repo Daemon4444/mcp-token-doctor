@@ -21,6 +21,7 @@ from mcp_token_doctor.discovery import (
     load_schema_snapshot,
 )
 from mcp_token_doctor.models import ServerConfig, ToolDefinition
+from mcp_token_doctor.policy import AuditPolicy, discover_policy, load_policy_file
 from mcp_token_doctor.reporter import (
     render_json,
     render_markdown,
@@ -33,6 +34,22 @@ from mcp_token_doctor.reporter import (
 from mcp_token_doctor.tokenizer import TokenCounter
 
 _T = TypeVar("_T")
+
+DEFAULT_CONTEXT_WINDOW = 200_000
+DEFAULT_TIMEOUT = 10.0
+DEFAULT_TOP = 8
+
+
+def _merge_unique(primary: Sequence[str], extra: Sequence[str]) -> tuple[str, ...]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for raw in (*primary, *extra):
+        val = raw.strip()
+        key = val.lower()
+        if val and key not in seen:
+            seen.add(key)
+            merged.append(val)
+    return tuple(merged)
 
 
 def _filter_servers(
@@ -94,6 +111,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to an MCP config JSON/TOML file or project directory (repeatable). Defaults to auto-discovery.",
     )
     parser.add_argument(
+        "--policy",
+        type=Path,
+        default=None,
+        help=(
+            "Path to a project policy file (.mcp-token-doctor.toml, .mcp-token-doctor.json, "
+            "or pyproject.toml [tool.mcp-token-doctor]). Auto-discovered in cwd by default."
+        ),
+    )
+    parser.add_argument(
+        "--no-policy",
+        action="store_true",
+        help="Ignore auto-discovered project policy files in the current working directory.",
+    )
+    parser.add_argument(
         "--schema-file",
         type=Path,
         help="Analyze an offline JSON snapshot of MCP tool definitions without spawning servers.",
@@ -139,20 +170,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--context-window",
         type=int,
-        default=200_000,
-        help="Target LLM context window size in tokens (default: 200000).",
+        default=None,
+        help=f"Target LLM context window size in tokens (default: policy or {DEFAULT_CONTEXT_WINDOW}).",
     )
     parser.add_argument(
         "--timeout",
         type=float,
-        default=10.0,
-        help="Per-server inspection timeout in seconds (default: 10.0).",
+        default=None,
+        help=f"Per-server inspection timeout in seconds (default: policy or {DEFAULT_TIMEOUT}).",
     )
     parser.add_argument(
         "--top",
         type=int,
-        default=8,
-        help="Number of heaviest tools to display (default: 8).",
+        default=None,
+        help=f"Number of heaviest tools to display (default: policy or {DEFAULT_TOP}).",
     )
     parser.add_argument(
         "--format",
@@ -233,10 +264,44 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render_rules_json() if args.format == "json" else render_rules_table())
         return 0
 
-    if args.context_window <= 0:
+    if args.policy is not None and args.no_policy:
+        parser.error("--policy and --no-policy cannot be used together")
+
+    try:
+        if args.no_policy:
+            policy = AuditPolicy()
+        elif args.policy is not None:
+            policy = load_policy_file(args.policy)
+        else:
+            policy = discover_policy()
+    except Exception as exc:
+        print(f"Error loading policy file: {exc}", file=sys.stderr)
+        return 1
+
+    context_window = (
+        args.context_window
+        if args.context_window is not None
+        else (
+            policy.context_window if policy.context_window is not None else DEFAULT_CONTEXT_WINDOW
+        )
+    )
+    timeout = (
+        args.timeout
+        if args.timeout is not None
+        else (policy.timeout if policy.timeout is not None else DEFAULT_TIMEOUT)
+    )
+    top = (
+        args.top
+        if args.top is not None
+        else (policy.top if policy.top is not None else DEFAULT_TOP)
+    )
+
+    if context_window <= 0:
         parser.error("--context-window must be a positive integer")
-    if args.timeout <= 0:
+    if timeout <= 0:
         parser.error("--timeout must be a positive number")
+    if top <= 0:
+        parser.error("--top must be a positive integer")
     if args.fail_on_increase is not None:
         if args.diff is None:
             parser.error("--fail-on-increase requires --diff <baseline.json>")
@@ -245,9 +310,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fail_on_drift and args.diff is None:
         parser.error("--fail-on-drift requires --diff <baseline.json>")
 
-    include_clients = args.client or ()
-    include_servers = args.server or ()
-    exclude_servers = args.exclude_server or ()
+    include_clients: tuple[str, ...] = tuple(args.client) if args.client else policy.clients
+    include_servers: tuple[str, ...] = tuple(args.server) if args.server else policy.servers
+    exclude_servers = _merge_unique(policy.exclude_servers, args.exclude_server or ())
+    ignored_rules = _merge_unique(policy.ignore_rules, args.ignore_rule or ())
+    fail_over = args.fail_over if args.fail_over is not None else policy.fail_over
+    fail_on_increase = (
+        args.fail_on_increase if args.fail_on_increase is not None else policy.fail_on_increase
+    )
+    fail_on_drift = bool(args.fail_on_drift or policy.fail_on_drift)
+    fail_on_critical = bool(args.fail_on_critical or policy.fail_on_critical)
+    fail_on_warning = bool(args.fail_on_warning or policy.fail_on_warning)
+
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]] = []
 
     if args.demo:
@@ -328,7 +402,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
 
             def _run_one(cfg: ServerConfig):
-                res = inspect_server(cfg, timeout_seconds=args.timeout)
+                res = inspect_server(cfg, timeout_seconds=timeout)
                 return (cfg, res.tools, res.latency_ms, res.error, False)
 
             max_workers = min(8, max(1, len(servers)))
@@ -348,8 +422,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = analyze_audit(
         entries,
         counter=counter,
-        context_window=args.context_window,
-        ignored_rules=args.ignore_rule or (),
+        context_window=context_window,
+        ignored_rules=ignored_rules,
     )
 
     if args.diff is not None:
@@ -371,7 +445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
         diff = compute_diff(report, baseline, baseline_source=str(args.diff))
-        drift_findings = build_drift_findings(diff, ignored_rules=args.ignore_rule or ())
+        drift_findings = build_drift_findings(diff, ignored_rules=ignored_rules)
         if drift_findings:
             severity_rank = {"critical": 0, "warning": 1, "info": 2}
             merged_findings = sorted(
@@ -387,10 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.format == "sarif":
         rendered = render_sarif(report)
     elif args.format == "markdown":
-        rendered = render_markdown(report, top_n=args.top)
+        rendered = render_markdown(report, top_n=top)
     else:
         use_color = False if args.output is not None else should_use_color(no_color=args.no_color)
-        rendered = render_terminal(report, top_n=args.top, color=use_color)
+        rendered = render_terminal(report, top_n=top, color=use_color)
 
     if args.output is not None:
         output_path = args.output.expanduser()
@@ -408,7 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             summary_path.parent.mkdir(parents=True, exist_ok=True)
             summary_text = (
-                rendered if args.format == "markdown" else render_markdown(report, top_n=args.top)
+                rendered if args.format == "markdown" else render_markdown(report, top_n=top)
             )
             summary_path.write_text(summary_text + "\n", encoding="utf-8")
         except Exception as exc:
@@ -418,19 +492,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
 
-    if args.fail_over is not None and report.total_tokens > args.fail_over:
+    if fail_over is not None and report.total_tokens > fail_over:
         return 2
     if (
-        args.fail_on_increase is not None
+        fail_on_increase is not None
         and report.diff is not None
-        and report.diff.delta_tokens > args.fail_on_increase
+        and report.diff.delta_tokens > fail_on_increase
     ):
         return 2
-    if args.fail_on_drift and report.diff is not None and report.diff.drifted_tools > 0:
+    if fail_on_drift and report.diff is not None and report.diff.drifted_tools > 0:
         return 2
-    if args.fail_on_critical and any(f.severity == "critical" for f in report.findings):
+    if fail_on_critical and any(f.severity == "critical" for f in report.findings):
         return 2
-    if args.fail_on_warning and any(f.severity in {"critical", "warning"} for f in report.findings):
+    if fail_on_warning and any(f.severity in {"critical", "warning"} for f in report.findings):
         return 2
     return 0
 

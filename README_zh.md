@@ -28,7 +28,7 @@
 
 - **零第三方运行时依赖、全平台可用**：纯 Python 3.10+ 标准库，原生支持 macOS、Linux 与 Windows，`uvx` 秒开；若本地装了 `tiktoken` 会自动切换精确 BPE 计数。
 - **自动发现与精准过滤**：支持 Claude Desktop、Claude Code（`~/.claude.json`、`.mcp.json`）、Cursor、Windsurf、VS Code / VS Code Insiders（工作区与用户级 `mcp.json`）、Gemini CLI（`~/.gemini/settings.json`，兼容 `httpUrl`）、Codex CLI（`~/.codex/config.toml` 与 `.codex/config.toml`）、OpenCode（`opencode.json`，兼容 `{env:VAR}` 占位符）、Zed（`context_servers`）、Kiro（`~/.kiro/settings/mcp.json`）、Amazon Q CLI（`~/.aws/amazonq/mcp.json` 与 `.amazonq/mcp.json`）、Antigravity（`~/.gemini/antigravity/mcp_config.json`）、Cline、Roo Code 与 GitHub Copilot CLI（`~/.copilot/mcp-config.json`），并支持 `--config <dir>` 目录级批量扫描，支持 `--client`、`--server` / `--exclude-server` 精准聚焦或跳过指定客户端/服务。
-- **Rug-Pull Schema 完整性校验与 CI 门禁**：为每个工具计算规范化 SHA-256 指纹（含 MCP 2025 `title` / `annotations` / `outputSchema`），`--diff mcp-lock.json --fail-on-drift` 连 **0 Token 变化的静默篡改** 也能精准拦截，并自动产出 `SCHEMA_DRIFT` 告警写入 SARIF 2.1.0；内置开箱即用的 **GitHub Action（`action.yml`）** 与 `$GITHUB_STEP_SUMMARY` 报告。
+- **Rug-Pull Schema 完整性校验、项目级策略文件与 CI 门禁**：为每个工具计算规范化 SHA-256 指纹（含 MCP 2025 `title` / `annotations` / `outputSchema`），`--diff mcp-lock.json --fail-on-drift` 连 **0 Token 变化的静默篡改** 也能精准拦截，并自动产出 `SCHEMA_DRIFT` 告警写入 SARIF 2.1.0；支持 `.mcp-token-doctor.toml` / `.mcp-token-doctor.json` / `pyproject.toml`（`[tool.mcp-token-doctor]`）统一团队审计策略；内置开箱即用的 **GitHub Action（`action.yml`）** 与 `$GITHUB_STEP_SUMMARY` 报告。
 
 ---
 
@@ -71,13 +71,31 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ---
 
+## 项目级策略文件（`.mcp-token-doctor.toml` / `pyproject.toml`）
+
+在仓库根目录放置策略文件，即可在本地 CLI、`pre-commit` 与 GitHub Actions 之间共享 Token 预算、忽略规则与门禁阈值，无需到处重复命令行参数。自动发现优先级：`.mcp-token-doctor.toml` > `.mcp-token-doctor.json`（支持 JSONC，兼容 Python 3.10）> `pyproject.toml` 中的 `[tool.mcp-token-doctor]`（可用 `--policy <path>` 指定或 `--no-policy` 禁用）：
+
+```toml
+# .mcp-token-doctor.toml（或写入 pyproject.toml 的 [tool.mcp-token-doctor]）
+context_window = 128000
+exclude_servers = ["local-dev"]
+ignore_rules = ["MISSING_DESCRIPTION"]
+fail_over = 8000
+fail_on_drift = true
+fail_on_critical = true
+```
+
+CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_rules`、`exclude_servers`）自动合并。
+
+---
+
 ## 开箱即用 GitHub Action 与 CI 门禁
 
 零额外依赖，直接接入任意仓库工作流与 GitHub Code Scanning：
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.0
+  uses: Daemon4444/mcp-token-doctor@v0.5.1
   with:
     config: .mcp.json
     static-only: "true"
@@ -98,7 +116,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.0
+    rev: v0.5.1
     hooks:
       - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
       # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包
