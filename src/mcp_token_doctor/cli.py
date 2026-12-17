@@ -208,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ignore-rule",
         action="append",
         metavar="CODE",
-        help="Diagnostic rule code to suppress (repeatable, case-insensitive, e.g. UNPINNED_PACKAGE).",
+        help="Diagnostic rule suppression (repeatable, case-insensitive; supports CODE, CODE@server, or CODE@server/tool).",
     )
     parser.add_argument(
         "--fail-over",
@@ -313,7 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     include_clients: tuple[str, ...] = tuple(args.client) if args.client else policy.clients
     include_servers: tuple[str, ...] = tuple(args.server) if args.server else policy.servers
     exclude_servers = _merge_unique(policy.exclude_servers, args.exclude_server or ())
-    ignored_rules = _merge_unique(policy.ignore_rules, args.ignore_rule or ())
+    ignored_rules = _merge_unique(policy.all_ignore_rules(), args.ignore_rule or ())
     fail_over = args.fail_over if args.fail_over is not None else policy.fail_over
     fail_on_increase = (
         args.fail_on_increase if args.fail_on_increase is not None else policy.fail_on_increase

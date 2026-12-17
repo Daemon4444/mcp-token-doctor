@@ -82,10 +82,13 @@ Share token budgets, rule suppressions, and CI gate thresholds across local runs
 # .mcp-token-doctor.toml (or [tool.mcp-token-doctor] in pyproject.toml)
 context_window = 128000
 exclude_servers = ["local-dev"]
-ignore_rules = ["MISSING_DESCRIPTION"]
+ignore_rules = ["MISSING_DESCRIPTION", "BLOAT_TOOL_TOKENS@github/create_pull_request"]
 fail_over = 8000
 fail_on_drift = true
 fail_on_critical = true
+
+[server_ignore_rules]
+local-dev = ["UNPINNED_PACKAGE", "INSECURE_HTTP_URL"]
 ```
 
 CLI flags always override scalar policy defaults and merge with list options (`ignore_rules`, `exclude_servers`).
@@ -98,7 +101,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.1
+  uses: Daemon4444/mcp-token-doctor@v0.5.2
   with:
     config: .mcp.json
     static-only: "true"
@@ -121,7 +124,7 @@ Add to `.pre-commit-config.yaml` (zero external dependencies):
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.1
+    rev: v0.5.2
     hooks:
       - id: mcp-token-doctor-static   # blocks hardcoded secrets & http:// URLs
       # - id: mcp-token-doctor-strict # also blocks unpinned npx/uvx/docker packages
@@ -148,7 +151,7 @@ mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json \
 
 # 5. Export SARIF 2.1.0 + Markdown summary simultaneously (with optional rule suppression)
 mcp-token-doctor --config .mcp.json --static-only --format sarif \
-  --ignore-rule UNPINNED_PACKAGE --output mcp-audit.sarif --markdown-summary summary.md
+  --ignore-rule UNPINNED_PACKAGE@local-dev --output mcp-audit.sarif --markdown-summary summary.md
 ```
 
 Exit codes:

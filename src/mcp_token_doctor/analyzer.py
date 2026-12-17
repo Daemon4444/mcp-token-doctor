@@ -134,6 +134,58 @@ def _client_scope(client: str) -> str:
     return client
 
 
+def _parse_ignored_rules(
+    ignored_rules: Collection[str],
+) -> tuple[frozenset[str], frozenset[tuple[str, str]], frozenset[tuple[str, str, str]]]:
+    """Parse global (``RULE``), per-server (``RULE@server``), and per-tool (``RULE@server/tool``) suppressions."""
+    global_codes: set[str] = set()
+    server_scoped: set[tuple[str, str]] = set()
+    tool_scoped: set[tuple[str, str, str]] = set()
+    for raw in ignored_rules:
+        entry = raw.strip()
+        if not entry:
+            continue
+        if "@" not in entry:
+            global_codes.add(entry.upper())
+            continue
+        code_part, target_part = entry.split("@", 1)
+        code = code_part.strip().upper()
+        target = target_part.strip().lower()
+        if not code or not target:
+            continue
+        if "/" in target:
+            server_part, tool_part = target.split("/", 1)
+            server = server_part.strip()
+            tool = tool_part.strip()
+            if server and tool:
+                tool_scoped.add((code, server, tool))
+        else:
+            server_scoped.add((code, target))
+    return frozenset(global_codes), frozenset(server_scoped), frozenset(tool_scoped)
+
+
+def _is_finding_ignored(
+    finding: Finding,
+    global_codes: frozenset[str],
+    server_scoped: frozenset[tuple[str, str]],
+    tool_scoped: frozenset[tuple[str, str, str]],
+) -> bool:
+    code = finding.code.upper()
+    if code in global_codes:
+        return True
+    server_raw = finding.server.strip().lower()
+    server_candidates = [server_raw]
+    if "," in server_raw:
+        server_candidates.extend(part.strip() for part in server_raw.split(",") if part.strip())
+    if any((code, srv) in server_scoped for srv in server_candidates):
+        return True
+    if finding.tool:
+        tool = finding.tool.strip().lower()
+        if any((code, srv, tool) in tool_scoped for srv in server_candidates):
+            return True
+    return False
+
+
 def analyze_audit(
     entries: list[tuple[ServerConfig, list[ToolDefinition], float | None, str | None, bool]],
     *,
@@ -146,13 +198,13 @@ def analyze_audit(
     Each entry is ``(config, tools, latency_ms, error, static_only)``.
     """
     token_counter = counter or TokenCounter()
-    ignored = frozenset(code.strip().upper() for code in ignored_rules if code.strip())
+    global_ignored, server_ignored, tool_ignored = _parse_ignored_rules(ignored_rules)
     findings: list[Finding] = []
     server_reports: list[ServerReport] = []
     tool_owners: dict[tuple[str, str], list[str]] = defaultdict(list)
 
     def _add_finding(finding: Finding) -> None:
-        if finding.code not in ignored:
+        if not _is_finding_ignored(finding, global_ignored, server_ignored, tool_ignored):
             findings.append(finding)
 
     for config, tools, latency_ms, error, static_only in entries:
@@ -463,8 +515,8 @@ def compute_diff(
 
 def build_drift_findings(diff: AuditDiff, *, ignored_rules: Collection[str] = ()) -> list[Finding]:
     """Emit ``SCHEMA_DRIFT`` findings for added, removed, or schema-mutated tools."""
-    ignored = frozenset(code.strip().upper() for code in ignored_rules if code.strip())
-    if "SCHEMA_DRIFT" in ignored:
+    global_ignored, server_ignored, tool_ignored = _parse_ignored_rules(ignored_rules)
+    if "SCHEMA_DRIFT" in global_ignored:
         return []
 
     drift_findings: list[Finding] = []
@@ -496,19 +548,19 @@ def build_drift_findings(diff: AuditDiff, *, ignored_rules: Collection[str] = ()
                 f"Tool definition hash changed relative to baseline '{diff.baseline_source}' "
                 f"{delta_detail}{hash_detail}."
             )
-        drift_findings.append(
-            Finding(
-                code="SCHEMA_DRIFT",
-                severity="warning",
-                server=change.server,
-                tool=change.tool,
-                message=msg,
-                suggestion=(
-                    "Review the MCP server release/changelog for unexpected rug-pull tool changes "
-                    "before refreshing your lockfile."
-                ),
-            )
+        finding = Finding(
+            code="SCHEMA_DRIFT",
+            severity="warning",
+            server=change.server,
+            tool=change.tool,
+            message=msg,
+            suggestion=(
+                "Review the MCP server release/changelog for unexpected rug-pull tool changes "
+                "before refreshing your lockfile."
+            ),
         )
+        if not _is_finding_ignored(finding, global_ignored, server_ignored, tool_ignored):
+            drift_findings.append(finding)
     return drift_findings
 
 

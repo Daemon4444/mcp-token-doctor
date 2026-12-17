@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - Python 3.10 fallback
 _ALLOWED_KEYS = frozenset(
     {
         "ignore_rules",
+        "server_ignore_rules",
         "clients",
         "servers",
         "exclude_servers",
@@ -38,6 +39,7 @@ class AuditPolicy:
 
     source_path: Path | None = None
     ignore_rules: tuple[str, ...] = ()
+    server_ignore_rules: tuple[tuple[str, tuple[str, ...]], ...] = ()
     clients: tuple[str, ...] = ()
     servers: tuple[str, ...] = ()
     exclude_servers: tuple[str, ...] = ()
@@ -50,12 +52,44 @@ class AuditPolicy:
     fail_on_critical: bool = False
     fail_on_warning: bool = False
 
+    def all_ignore_rules(self) -> tuple[str, ...]:
+        """Return global/scoped ``ignore_rules`` plus expanded ``server_ignore_rules``."""
+        expanded = list(self.ignore_rules)
+        for server, rules in self.server_ignore_rules:
+            for rule in rules:
+                expanded.append(f"{rule}@{server}")
+        return tuple(expanded)
+
 
 def _parse_str_tuple(raw: Any, key: str, path: Path) -> tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         raise ValueError(f"Policy option '{key}' in {path} must be a list of strings")
     items = tuple(item.strip() for item in raw if item.strip())
     return items
+
+
+def _parse_server_ignore_rules(
+    raw: Any, key: str, path: Path
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Policy option '{key}' in {path} must be a mapping of server name to list of rule codes"
+        )
+    entries: list[tuple[str, tuple[str, ...]]] = []
+    for raw_server, raw_rules in raw.items():
+        if not isinstance(raw_server, str) or not raw_server.strip():
+            raise ValueError(f"Policy option '{key}' in {path} has an invalid server name")
+        server_name = raw_server.strip()
+        rules = _parse_str_tuple(raw_rules, f"{key}.{server_name}", path)
+        for rule in rules:
+            if "@" in rule:
+                raise ValueError(
+                    f"Policy option '{key}.{server_name}' in {path} must contain bare rule codes "
+                    f"(got '{rule}'); use 'ignore_rules' for explicit 'RULE@server' entries"
+                )
+        if rules:
+            entries.append((server_name, rules))
+    return tuple(entries)
 
 
 def _parse_int(raw: Any, key: str, path: Path, *, min_value: int) -> int:
@@ -100,6 +134,11 @@ def _build_policy(raw_table: dict[str, Any], path: Path) -> AuditPolicy:
         source_path=path,
         ignore_rules=_parse_str_tuple(normalized["ignore_rules"], "ignore_rules", path)
         if "ignore_rules" in normalized
+        else (),
+        server_ignore_rules=_parse_server_ignore_rules(
+            normalized["server_ignore_rules"], "server_ignore_rules", path
+        )
+        if "server_ignore_rules" in normalized
         else (),
         clients=_parse_str_tuple(normalized["clients"], "clients", path)
         if "clients" in normalized

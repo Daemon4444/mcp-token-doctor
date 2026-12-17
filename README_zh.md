@@ -79,10 +79,13 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 # .mcp-token-doctor.toml（或写入 pyproject.toml 的 [tool.mcp-token-doctor]）
 context_window = 128000
 exclude_servers = ["local-dev"]
-ignore_rules = ["MISSING_DESCRIPTION"]
+ignore_rules = ["MISSING_DESCRIPTION", "BLOAT_TOOL_TOKENS@github/create_pull_request"]
 fail_over = 8000
 fail_on_drift = true
 fail_on_critical = true
+
+[server_ignore_rules]
+local-dev = ["UNPINNED_PACKAGE", "INSECURE_HTTP_URL"]
 ```
 
 CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_rules`、`exclude_servers`）自动合并。
@@ -95,7 +98,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.1
+  uses: Daemon4444/mcp-token-doctor@v0.5.2
   with:
     config: .mcp.json
     static-only: "true"
@@ -116,7 +119,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.1
+    rev: v0.5.2
     hooks:
       - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
       # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包
@@ -143,7 +146,7 @@ mcp-token-doctor --schema-file pr-tools.json --diff mcp-lock.json \
 
 # 5. 同时导出 SARIF 2.1.0 与 Markdown 摘要（支持 --ignore-rule 屏蔽特定规则）
 mcp-token-doctor --config .mcp.json --static-only --format sarif \
-  --ignore-rule UNPINNED_PACKAGE --output mcp-audit.sarif --markdown-summary summary.md
+  --ignore-rule UNPINNED_PACKAGE@local-dev --output mcp-audit.sarif --markdown-summary summary.md
 ```
 
 ---

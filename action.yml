@@ -58,7 +58,7 @@ inputs:
     required: false
     default: "false"
   ignore-rule:
-    description: "Comma- or newline-separated diagnostic rule code(s) to suppress."
+    description: "Comma- or newline-separated diagnostic rule suppression(s) (CODE, CODE@server, or CODE@server/tool)."
     required: false
     default: ""
   context-window:
