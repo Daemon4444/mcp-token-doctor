@@ -51,6 +51,18 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 
 ---
 
+## 20 大热门 MCP Server 实测基准（2026-12）
+
+我们使用 `mcp-token-doctor` 实连拉取了 **20 个主流开源 MCP Server（共 649 个工具）** 的真实 `tools/list` Schema 并完成体检（`tiktoken:o200k_base`，按 200K 上下文窗口计）：
+
+- **首尾相差 705.6 倍**：`@sentry/mcp-server@4.8.0` 单个服务就吃掉 **34,572 tokens**（79 个工具，占 200K 窗口 **17.29%**），而 `@modelcontextprotocol/server-postgres@0.6.2` 仅需 **49 tokens**（1 个工具）。
+- **5 个常见服务组合的开场上下文税**：全栈 SaaS 典型组合（`sentry` + `atlassian` + `notion` + `supabase` + `github`）在对话还没开始前就先烧掉 **88,698 tokens（占 200K 的 44.35%）**、塞入 264 个工具，并触发 **5 组真实同名工具冲突**（`search_issues`、`update_issue`、`create_project`、`search_docs`、`create_branch`）。
+- **单工具极值**：`mongodb/explain` 单个工具独占 **2,980 tokens**（JSON Schema 嵌套深达 11 层）；`firecrawl/firecrawl_search` 达 **2,220 tokens**。
+
+完整 20 服务排行榜、原始 Schema 快照、JSON/CSV 数据集与一键复现脚本见 [`benchmarks/README.md`](benchmarks/README.md)。
+
+---
+
 ## 核心诊断规则
 
 | 规则代码 | 级别 | 检查内容 |

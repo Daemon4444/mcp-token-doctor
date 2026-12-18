@@ -54,6 +54,18 @@ pip install "mcp-token-doctor[tiktoken] @ git+https://github.com/Daemon4444/mcp-
 
 ---
 
+## 20 Popular MCP Servers Benchmark (Dec 2026)
+
+We captured live `tools/list` schemas from **20 widely used MCP servers (649 tools)** and audited them with `mcp-token-doctor` (`tiktoken:o200k_base`, 200K context window):
+
+- **705.6x spread**: `@sentry/mcp-server@4.8.0` burns **34,572 tokens** (79 tools, **17.29%** of a 200K window) while `@modelcontextprotocol/server-postgres@0.6.2` takes **49 tokens** (1 tool).
+- **5-server opening tax**: A realistic SaaS stack (`sentry` + `atlassian` + `notion` + `supabase` + `github`) consumes **88,698 tokens (44.35% of 200K)** across 264 tools **plus 5 duplicate tool name collisions** (`search_issues`, `update_issue`, `create_project`, `search_docs`, `create_branch`) before you type a single character.
+- **Single-tool extremes**: `mongodb/explain` alone costs **2,980 tokens** (nesting depth 11); `firecrawl/firecrawl_search` costs **2,220 tokens**.
+
+See the full 20-server leaderboard, raw fixtures, CSV/JSON datasets, and one-command reproduction instructions in [`benchmarks/README.md`](benchmarks/README.md).
+
+---
+
 ## Diagnostic Rules
 
 | Code | Severity | What it catches |

@@ -1,0 +1,523 @@
+# MCP Token Doctor Report
+
+**Overall Grade:** `F` | **Total Overhead:** `187,662` tokens (`93.83%` of `200,000` window) | **Active Tools:** `649` | **Tokenizer:** `tiktoken:o200k_base`
+
+## Servers
+
+| Server | Client | Status | Tools | Tokens | % Window | Latency | Grade |
+| --- | --- | --- | ---: | ---: | ---: | ---: | :---: |
+| `sentry` | Schema Snapshot | ok | 79 | 34,572 | 17.29% | - | **F** |
+| `linear` | Schema Snapshot | ok | 198 | 26,658 | 13.33% | - | **F** |
+| `atlassian` | Schema Snapshot | ok | 98 | 24,094 | 12.05% | - | **F** |
+| `firecrawl` | Schema Snapshot | ok | 39 | 23,875 | 11.94% | - | **F** |
+| `notion` | Schema Snapshot | ok | 24 | 17,862 | 8.93% | - | **F** |
+| `mongodb` | Schema Snapshot | ok | 27 | 15,266 | 7.63% | - | **F** |
+| `brave-search` | Schema Snapshot | ok | 9 | 9,561 | 4.78% | - | **F** |
+| `chrome-devtools` | Schema Snapshot | ok | 38 | 8,675 | 4.34% | - | **F** |
+| `supabase` | Schema Snapshot | ok | 37 | 8,114 | 4.06% | - | **F** |
+| `playwright` | Schema Snapshot | ok | 25 | 4,553 | 2.28% | - | **C** |
+| `github` | Schema Snapshot | ok | 26 | 4,056 | 2.03% | - | **C** |
+| `filesystem` | Schema Snapshot | ok | 18 | 3,783 | 1.89% | - | **F** |
+| `memory` | Schema Snapshot | ok | 9 | 2,001 | 1.00% | - | **C** |
+| `context7` | Schema Snapshot | ok | 2 | 1,252 | 0.63% | - | **C** |
+| `figma` | Schema Snapshot | ok | 2 | 946 | 0.47% | - | **B** |
+| `slack` | Schema Snapshot | ok | 8 | 831 | 0.42% | - | **A** |
+| `puppeteer` | Schema Snapshot | ok | 7 | 669 | 0.33% | - | **A** |
+| `sequential-thinking` | Schema Snapshot | ok | 1 | 509 | 0.25% | - | **B** |
+| `fetch` | Schema Snapshot | ok | 1 | 336 | 0.17% | - | **A** |
+| `postgres` | Schema Snapshot | ok | 1 | 49 | 0.02% | - | **A** |
+
+## Top 15 Heaviest Tools
+
+| Tool | Server | Tokens | % Window | Params | Depth |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `explain` | `mongodb` | 2,980 | 1.49% | 5 | 11 |
+| `export` | `mongodb` | 2,974 | 1.49% | 6 | 11 |
+| `create-index` | `mongodb` | 2,655 | 1.33% | 5 | 8 |
+| `aggregate` | `mongodb` | 2,491 | 1.25% | 5 | 7 |
+| `firecrawl_search` | `firecrawl` | 2,220 | 1.11% | 15 | 4 |
+| `brave_llm_context` | `brave-search` | 1,768 | 0.88% | 26 | 3 |
+| `linear_searchIssues` | `linear` | 1,662 | 0.83% | 7 | 3 |
+| `firecrawl_agent` | `firecrawl` | 1,583 | 0.79% | 10 | 4 |
+| `brave_place_search` | `brave-search` | 1,564 | 0.78% | 17 | 1 |
+| `brave_local_search` | `brave-search` | 1,433 | 0.72% | 15 | 3 |
+| `firecrawl_feedback` | `firecrawl` | 1,429 | 0.71% | 19 | 3 |
+| `brave_web_search` | `brave-search` | 1,414 | 0.71% | 15 | 3 |
+| `firecrawl_scrape` | `firecrawl` | 1,350 | 0.68% | 26 | 3 |
+| `create_notebook` | `supabase` | 1,298 | 0.65% | 4 | 8 |
+| `API-update-page-markdown` | `notion` | 1,296 | 0.65% | 6 | 5 |
+
+## Findings
+
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_web_search`): Tool schema consumes 1,414 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_local_search`): Tool schema consumes 1,433 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_llm_context`): Tool schema consumes 1,768 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_place_search`): Tool schema consumes 1,564 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_scrape`): Tool schema consumes 1,350 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_search`): Tool schema consumes 2,220 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_feedback`): Tool schema consumes 1,429 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_crawl`): Tool schema consumes 1,227 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_agent`): Tool schema consumes 1,583 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_interact`): Tool schema consumes 1,092 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_job_create`): Tool schema consumes 1,071 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_job_run`): Tool schema consumes 1,030 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/people_company_search`): Tool schema consumes 1,250 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`firecrawl/people_company_enrich`): Tool schema consumes 1,139 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`linear/linear_searchIssues`): Tool schema consumes 1,662 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`mongodb/aggregate`): Tool schema consumes 2,491 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`mongodb/create-index`): Tool schema consumes 2,655 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`mongodb/explain`): Tool schema consumes 2,980 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`mongodb/export`): Tool schema consumes 2,974 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`notion/API-post-search`): Tool schema consumes 1,111 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`notion/API-update-page-markdown`): Tool schema consumes 1,296 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`sentry/update_alert_rule`): Tool schema consumes 1,052 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`sentry/onboarding_status_update`): Tool schema consumes 1,061 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[CRITICAL] `BLOAT_TOOL_TOKENS`** (`supabase/create_notebook`): Tool schema consumes 1,298 tokens on every turn.
+  - *Fix:* Split monolithic parameters or shorten verbose descriptions and examples.
+- **[WARNING] `TOTAL_TOOL_OVERLOAD`** (`(all)`): 649 active tools across all servers consume 187,662 tokens (93.8% of 200,000 window) every turn.
+  - *Fix:* Keep active MCP tool count under 30-40 for peak LLM tool-selection accuracy.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_search_assignable_users`): Tool description is 712 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_get_issue`): Tool description is 501 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_get_field_options`): Tool description is 377 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_download_attachments`): Tool description is 438 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_get_issue_images`): Tool description is 434 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_assign_issue`): Tool description is 491 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_move_issue`): Tool description is 374 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_update_proforma_form_answers`): Tool description is 1854 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/jira_get_issue_sla`): Tool description is 560 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_update_page_section`): Tool description is 468 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_upload_attachment`): Tool description is 585 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_upload_attachments`): Tool description is 398 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_get_attachments`): Tool description is 743 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_delete_attachment`): Tool description is 510 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_get_page_images`): Tool description is 439 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_check_content_permissions`): Tool description is 380 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`atlassian/confluence_get_space_permissions`): Tool description is 437 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/jira_get_issue`): Tool schema consumes 789 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/jira_search`): Tool schema consumes 506 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/jira_create_issue`): Tool schema consumes 517 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/jira_update_issue`): Tool schema consumes 964 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/jira_update_proforma_form_answers`): Tool schema consumes 759 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/confluence_search`): Tool schema consumes 498 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/confluence_create_page`): Tool schema consumes 622 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/confluence_update_page`): Tool schema consumes 590 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/confluence_upload_attachment`): Tool schema consumes 562 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`atlassian/confluence_get_attachments`): Tool schema consumes 496 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `TOO_MANY_TOOLS`** (`atlassian`): Exposes 98 tools (24,094 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_web_search`): Tool description is 682 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_local_search`): Tool description is 801 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_video_search`): Tool description is 441 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_news_search`): Tool description is 1175 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_summarizer`): Tool description is 1141 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_llm_context`): Tool description is 887 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_place_search`): Tool description is 1458 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`brave-search/brave_answers`): Tool description is 902 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_video_search`): Tool schema consumes 681 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_news_search`): Tool schema consumes 996 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`brave-search/brave_answers`): Tool schema consumes 961 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`chrome-devtools/get_css_styles`): Tool description is 1124 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`chrome-devtools/set_logpoints`): Tool description is 914 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`chrome-devtools/emulate`): Tool schema consumes 602 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`chrome-devtools/evaluate_script`): Tool schema consumes 452 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`chrome-devtools/get_css_styles`): Tool schema consumes 481 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`chrome-devtools/set_logpoints`): Tool schema consumes 467 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `TOO_MANY_TOOLS`** (`chrome-devtools`): Exposes 38 tools (8,675 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`context7/resolve-library-id`): Tool description is 1864 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`context7/query-docs`): Tool description is 1055 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`context7/resolve-library-id`): Tool schema consumes 604 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`context7/query-docs`): Tool schema consumes 648 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`figma/download_figma_images`): Tool schema consumes 651 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`figma/download_figma_images`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/read_text_file`): Tool description is 601 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/read_media_file`): Tool description is 467 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/edit_file`): Tool description is 769 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/list_directory`): Tool description is 449 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/list_directory_with_sizes`): Tool description is 469 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/directory_tree`): Tool description is 474 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/delete_file`): Tool description is 378 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/delete_directory`): Tool description is 422 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`filesystem/search_files`): Tool description is 473 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_scrape`): Tool description is 1519 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_map`): Tool description is 663 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_search`): Tool description is 1975 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/alexandria_library_search`): Tool description is 2046 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/alexandria_library_read`): Tool description is 1558 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_save_skill`): Tool description is 1088 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_feedback`): Tool description is 1881 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_crawl`): Tool description is 582 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_agent`): Tool description is 1979 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_agent_status`): Tool description is 529 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_interact`): Tool description is 872 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_parse`): Tool description is 934 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_monitor_create`): Tool description is 638 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_monitor_update`): Tool description is 664 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_monitor_check`): Tool description is 451 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_job_create`): Tool description is 356 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_research_search_papers`): Tool description is 622 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_research_read_paper`): Tool description is 472 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_research_lookup_protein`): Tool description is 1635 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_gov_search`): Tool description is 1048 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/people_company_search`): Tool description is 1206 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/people_company_enrich`): Tool description is 1702 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/jobs_search`): Tool description is 1290 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/shopping_search`): Tool description is 1004 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`firecrawl/firecrawl_credit_usage`): Tool description is 1448 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/alexandria_library_search`): Tool schema consumes 581 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/alexandria_library_read`): Tool schema consumes 641 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_save_skill`): Tool schema consumes 682 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_parse`): Tool schema consumes 784 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_research_lookup_protein`): Tool schema consumes 595 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_gov_search`): Tool schema consumes 654 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/jobs_search`): Tool schema consumes 879 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/shopping_search`): Tool schema consumes 778 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`firecrawl/firecrawl_credit_usage`): Tool schema consumes 552 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `TOO_MANY_TOOLS`** (`firecrawl`): Exposes 39 tools (23,875 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `TOO_MANY_TOOLS`** (`github`): Exposes 26 tools (4,056 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`linear/linear_generateOAuthAuthorizationUrl`): Tool description is 369 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`linear/linear_generateOAuthApplicationSetup`): Tool schema consumes 507 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`linear/linear_createManagedOAuthApplication`): Tool schema consumes 546 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`linear/linear_updateManagedOAuthApplication`): Tool schema consumes 503 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`linear/linear_updateIssue`): Tool schema consumes 506 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `TOO_MANY_TOOLS`** (`linear`): Exposes 198 tools (26,658 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`memory/delete_relations`): Tool description is 378 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`memory/read_graph`): Tool description is 370 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`memory/search_nodes`): Tool description is 389 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`memory/open_nodes`): Tool description is 373 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`mongodb/aggregate`): Input JSON Schema nesting depth is 7 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`mongodb/create-index`): Input JSON Schema nesting depth is 8 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`mongodb/explain`): Input JSON Schema nesting depth is 11 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`mongodb/export`): Input JSON Schema nesting depth is 11 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `TOO_MANY_TOOLS`** (`mongodb`): Exposes 27 tools (15,266 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-get-user`): Tool schema consumes 620 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-get-users`): Tool schema consumes 678 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-get-self`): Tool schema consumes 610 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-get-block-children`): Tool schema consumes 708 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-patch-block-children`): Tool schema consumes 728 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-block`): Tool schema consumes 627 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-update-a-block`): Tool schema consumes 743 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-delete-a-block`): Tool schema consumes 626 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-page`): Tool schema consumes 694 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-patch-page`): Tool schema consumes 907 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-post-page`): Tool schema consumes 837 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-page-property`): Tool schema consumes 717 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-comment`): Tool schema consumes 702 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-create-a-comment`): Tool schema consumes 741 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-query-data-source`): Tool schema consumes 787 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-data-source`): Tool schema consumes 632 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-update-a-data-source`): Tool schema consumes 736 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-create-a-data-source`): Tool schema consumes 703 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-list-data-source-templates`): Tool schema consumes 654 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-a-database`): Tool schema consumes 628 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-move-page`): Tool schema consumes 657 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`notion/API-retrieve-page-markdown`): Tool schema consumes 720 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`notion/API-create-a-comment`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`notion/API-update-page-markdown`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `TOO_MANY_TOOLS`** (`notion`): Exposes 24 tools (17,862 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `TOO_MANY_TOOLS`** (`playwright`): Exposes 25 tools (4,553 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/create_monitor`): Tool description is 451 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/create_metric_monitor`): Tool description is 436 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/get_alert_options`): Tool description is 407 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/update_alert_rule`): Tool description is 422 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/create_alert_rule`): Tool description is 494 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_attributes`): Tool description is 442 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_errors`): Tool description is 399 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_logs`): Tool description is 407 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_traces`): Tool description is 445 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_metrics`): Tool description is 401 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_profiles`): Tool description is 428 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/render_sentry_chart`): Tool description is 374 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/search_issues`): Tool description is 419 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/find_related_issues`): Tool description is 351 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/find_dropped_events`): Tool description is 391 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sentry/submit_feedback_to_sentry_team`): Tool description is 426 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/get_monitor_details`): Tool schema consumes 894 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/create_monitor`): Tool schema consumes 776 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/get_uptime_monitor_details`): Tool schema consumes 759 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/create_metric_monitor`): Tool schema consumes 968 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/update_metric_monitor`): Tool schema consumes 996 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/create_uptime_monitor`): Tool schema consumes 672 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/update_uptime_monitor`): Tool schema consumes 689 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/get_alert_options`): Tool schema consumes 614 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/create_alert_rule`): Tool schema consumes 898 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/get_replay_details`): Tool schema consumes 496 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/update_issue`): Tool schema consumes 797 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_attributes`): Tool schema consumes 479 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_errors`): Tool schema consumes 629 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_logs`): Tool schema consumes 724 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_traces`): Tool schema consumes 853 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_metrics`): Tool schema consumes 753 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_profiles`): Tool schema consumes 463 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/render_sentry_chart`): Tool schema consumes 691 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/render_issue_chart`): Tool schema consumes 470 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/update_dsn`): Tool schema consumes 522 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_docs`): Tool schema consumes 746 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_issue_events`): Tool schema consumes 504 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/find_dropped_events`): Tool schema consumes 570 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sentry/search_agent_conversations`): Tool schema consumes 666 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/create_metric_monitor`): Input JSON Schema nesting depth is 6 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/update_metric_monitor`): Input JSON Schema nesting depth is 6 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/update_alert_rule`): Input JSON Schema nesting depth is 6 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/create_alert_rule`): Input JSON Schema nesting depth is 6 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/search_logs`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/search_traces`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/search_metrics`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`sentry/onboarding_status_update`): Input JSON Schema nesting depth is 5 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `TOO_MANY_TOOLS`** (`sentry`): Exposes 79 tools (34,572 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `DUPLICATE_TOOL_NAME`** (`sentry, github/search_issues`): Tool 'search_issues' is defined by multiple servers: sentry, github.
+  - *Fix:* Namespace tool names or disable overlapping servers to prevent routing ambiguity.
+- **[WARNING] `DUPLICATE_TOOL_NAME`** (`sentry, github/update_issue`): Tool 'update_issue' is defined by multiple servers: sentry, github.
+  - *Fix:* Namespace tool names or disable overlapping servers to prevent routing ambiguity.
+- **[WARNING] `DUPLICATE_TOOL_NAME`** (`sentry, supabase/create_project`): Tool 'create_project' is defined by multiple servers: sentry, supabase.
+  - *Fix:* Namespace tool names or disable overlapping servers to prevent routing ambiguity.
+- **[WARNING] `DUPLICATE_TOOL_NAME`** (`sentry, supabase/search_docs`): Tool 'search_docs' is defined by multiple servers: sentry, supabase.
+  - *Fix:* Namespace tool names or disable overlapping servers to prevent routing ambiguity.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`sequential-thinking/sequentialthinking`): Tool description is 1009 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`sequential-thinking/sequentialthinking`): Tool schema consumes 509 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/search_docs`): Tool description is 2003 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/create_project`): Tool description is 853 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/apply_migration`): Tool description is 514 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/execute_sql`): Tool description is 565 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/query_logs`): Tool description is 744 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/get_issues`): Tool description is 387 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/get_publishable_keys`): Tool description is 435 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/deploy_edge_function`): Tool description is 506 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/create_branch`): Tool description is 710 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/create_notebook`): Tool description is 732 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/run_notebook`): Tool description is 1759 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_DESCRIPTION`** (`supabase/submit_feedback`): Tool description is 364 chars (recommended <= 350).
+  - *Fix:* Move long usage manuals out of tool descriptions into MCP resources or docs.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`supabase/search_docs`): Tool schema consumes 516 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`supabase/query_logs`): Tool schema consumes 851 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `BLOAT_TOOL_TOKENS`** (`supabase/run_notebook`): Tool schema consumes 538 tokens.
+  - *Fix:* Trim verbose descriptions or unnecessary nested properties.
+- **[WARNING] `DEEP_SCHEMA_NESTING`** (`supabase/create_notebook`): Input JSON Schema nesting depth is 8 (recommended < 5).
+  - *Fix:* Flatten nested objects or avoid deep anyOf/oneOf unions.
+- **[WARNING] `TOO_MANY_TOOLS`** (`supabase`): Exposes 37 tools (8,114 tokens).
+  - *Fix:* Enable only needed toolsets/scopes or disable this server when idle.
+- **[WARNING] `DUPLICATE_TOOL_NAME`** (`supabase, github/create_branch`): Tool 'create_branch' is defined by multiple servers: supabase, github.
+  - *Fix:* Namespace tool names or disable overlapping servers to prevent routing ambiguity.
