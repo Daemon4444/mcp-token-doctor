@@ -60,6 +60,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "transport"),
     ),
     (
+        "PRIVILEGED_CONTAINER",
+        "critical/warning",
+        "Containerized MCP server uses privileged flags, dangerous capabilities, host namespaces, or sensitive host mounts.",
+        ("security", "mcp", "container"),
+    ),
+    (
         "BLOAT_TOOL_TOKENS",
         "critical/warning",
         "Single MCP tool schema consumes excessive context-window tokens.",

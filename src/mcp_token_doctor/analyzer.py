@@ -638,6 +638,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
             )
 
     findings.extend(_audit_cli_arg_secrets(config))
+    findings.extend(_audit_container_security(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -1447,18 +1448,274 @@ def _detect_unpinned_packages(config: ServerConfig) -> list[tuple[str, str]]:
         if spec and not _is_deno_spec_pinned(spec):
             return [("deno run", spec)]
         return []
-    if cmd in {"docker", "podman"}:
-        run_args: tuple[str, ...] | None = None
-        if args[:1] == ("run",):
-            run_args = args[1:]
-        elif args[:2] == ("container", "run"):
-            run_args = args[2:]
-        if run_args is not None:
-            image = _extract_docker_image(run_args)
-            if image and not _is_docker_image_pinned(image):
-                return [(f"{cmd} run", image)]
+    container_run = _extract_container_run_args(config)
+    if container_run is not None:
+        runner_cmd, run_args = container_run
+        image = _extract_docker_image(run_args)
+        if image and not _is_docker_image_pinned(image):
+            return [(f"{runner_cmd} run", image)]
         return []
     return []
+
+
+_DANGEROUS_CONTAINER_CAPS = frozenset(
+    {
+        "ALL",
+        "SYS_ADMIN",
+        "SYS_PTRACE",
+        "SYS_MODULE",
+        "DAC_OVERRIDE",
+        "NET_ADMIN",
+        "SYS_RAWIO",
+        "BPF",
+    }
+)
+_CONTAINER_SOCKET_SUFFIXES = (
+    "/docker.sock",
+    "/podman.sock",
+    "/containerd.sock",
+    "//./pipe/docker_engine",
+)
+_SENSITIVE_SYSTEM_MOUNT_PATHS = frozenset(
+    {"/", "/etc", "/root", "/proc", "/sys", "/dev", "/var/run", "/run"}
+)
+_SENSITIVE_CREDENTIAL_MOUNT_SEGMENTS = (
+    "/.ssh",
+    "/.aws",
+    "/.kube",
+    "/.gnupg",
+    "/.docker",
+    "/.azure",
+    "/.config/gh",
+    "/.claude.json",
+    "/.codex",
+    "/.netrc",
+    "/.npmrc",
+    "/.pypirc",
+)
+_UNCONFINED_SECURITY_OPTS = frozenset(
+    {"seccomp=unconfined", "apparmor=unconfined", "label=disable"}
+)
+
+
+def _extract_container_run_args(config: ServerConfig) -> tuple[str, tuple[str, ...]] | None:
+    if config.transport != "stdio" or not config.command or not config.args:
+        return None
+    inner_cmd, args, _ = _unwrap_command_and_args(config.command, config.args)
+    if not args:
+        return None
+    cmd = _normalize_cmd_name(inner_cmd)
+    if cmd not in {"docker", "podman"}:
+        return None
+    if args[:1] == ("run",):
+        return (cmd, args[1:])
+    if args[:2] == ("container", "run"):
+        return (cmd, args[2:])
+    return None
+
+
+def _extract_volume_host_path(spec: str) -> str | None:
+    raw = spec.strip()
+    if not raw:
+        return None
+    # Handle Windows drive-letter prefix like C:\Users\alice\.ssh:/root/.ssh
+    if len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in ("/", "\\"):
+        sep_idx = raw.find(":", 2)
+    else:
+        sep_idx = raw.find(":")
+    if sep_idx <= 0:
+        return None
+    host_src = raw[:sep_idx].strip()
+    if not host_src:
+        return None
+    # Ignore named Docker volumes (no path separator and no home/env/relative prefix).
+    if (
+        "/" not in host_src
+        and "\\" not in host_src
+        and not host_src.startswith(("~", ".", "$", "%"))
+    ):
+        return None
+    return host_src
+
+
+def _extract_mount_host_path(spec: str) -> str | None:
+    parts = [part.strip() for part in spec.split(",") if part.strip()]
+    mount_type: str | None = None
+    source: str | None = None
+    for part in parts:
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        key = k.strip().lower()
+        val = v.strip()
+        if key == "type":
+            mount_type = val.lower()
+        elif key in {"source", "src"}:
+            source = val
+    if mount_type is not None and mount_type != "bind":
+        return None
+    return source or None
+
+
+def _classify_host_mount_risk(host_src: str) -> str | None:
+    normalized = host_src.strip().replace("\\", "/")
+    while "//" in normalized and not normalized.startswith("//./"):
+        normalized = normalized.replace("//", "/")
+    if len(normalized) > 1 and normalized.endswith("/"):
+        normalized = normalized.rstrip("/")
+    lower = normalized.lower()
+
+    if any(
+        lower == suffix.lstrip("/") or lower.endswith(suffix)
+        for suffix in _CONTAINER_SOCKET_SUFFIXES
+    ):
+        return f"mounts container runtime socket '{host_src}' (grants host root-equivalent control)"
+
+    # Host root (POSIX "/" or Windows "C:/" / "C:")
+    if lower in _SENSITIVE_SYSTEM_MOUNT_PATHS or (
+        len(lower) in {2, 3} and lower[0].isalpha() and lower[1] == ":" and lower[2:] in {"", "/"}
+    ):
+        return f"mounts sensitive host system path '{host_src}'"
+
+    for seg in _SENSITIVE_CREDENTIAL_MOUNT_SEGMENTS:
+        if lower == seg or lower.endswith(seg) or f"{seg}/" in lower:
+            return f"mounts sensitive host credential path '{host_src}'"
+    return None
+
+
+def _audit_container_security(config: ServerConfig) -> list[Finding]:
+    container_run = _extract_container_run_args(config)
+    if container_run is None:
+        return []
+    runner_cmd, run_args = container_run
+    runner = f"{runner_cmd} run"
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(severity: str, detail: str, suggestion: str) -> None:
+        key = (severity, detail)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="PRIVILEGED_CONTAINER",
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=f"Container server ({runner}) {detail} inside {config.source_path}.",
+                suggestion=suggestion,
+            )
+        )
+
+    i = 0
+    while i < len(run_args):
+        arg = run_args[i]
+        if arg == "--":
+            break
+        if arg == "--privileged":
+            _add(
+                "critical",
+                "runs with --privileged (grants full host capabilities and device access)",
+                "Remove --privileged and grant only the minimum explicit permissions required.",
+            )
+            i += 1
+            continue
+        if arg.startswith("--privileged="):
+            val = arg.split("=", 1)[1].strip().lower()
+            if val in {"true", "1", "yes"}:
+                _add(
+                    "critical",
+                    f"runs with {arg} (grants full host capabilities and device access)",
+                    "Remove --privileged and grant only the minimum explicit permissions required.",
+                )
+            i += 1
+            continue
+
+        flag: str | None = None
+        val: str | None = None
+        if arg.startswith("--") and "=" in arg:
+            flag, val = arg.split("=", 1)
+            i += 1
+        elif arg.startswith("-v") and len(arg) > 2:
+            flag, val = "-v", arg[2:]
+            i += 1
+        elif arg in _DOCKER_VALUE_FLAGS:
+            flag = arg
+            val = run_args[i + 1] if i + 1 < len(run_args) else ""
+            i += 2
+        elif arg.startswith("-"):
+            i += 1
+            continue
+        else:
+            # Reached the container image positional argument; stop parsing engine flags.
+            break
+
+        if flag is None or val is None:
+            continue
+
+        if flag in {"-v", "--volume"}:
+            host_src = _extract_volume_host_path(val)
+            if host_src is not None:
+                risk = _classify_host_mount_risk(host_src)
+                if risk is not None:
+                    _add(
+                        "critical",
+                        risk,
+                        "Mount only a narrowly scoped project directory (prefer read-only ':ro') instead of host sockets, system roots, or credential directories.",
+                    )
+        elif flag == "--mount":
+            host_src = _extract_mount_host_path(val)
+            if host_src is not None:
+                risk = _classify_host_mount_risk(host_src)
+                if risk is not None:
+                    _add(
+                        "critical",
+                        risk,
+                        "Mount only a narrowly scoped project directory (prefer 'readonly') instead of host sockets, system roots, or credential directories.",
+                    )
+        elif flag == "--cap-add":
+            raw_cap = val.strip()
+            norm_cap = raw_cap.upper()
+            if norm_cap.startswith("CAP_"):
+                norm_cap = norm_cap[4:]
+            if norm_cap in _DANGEROUS_CONTAINER_CAPS:
+                _add(
+                    "critical",
+                    f"adds dangerous Linux capability '{raw_cap}'",
+                    "Drop elevated capabilities (--cap-drop=ALL) and avoid granting SYS_ADMIN/ALL/SYS_PTRACE to MCP servers.",
+                )
+        elif flag == "--pid":
+            if val.strip().lower() == "host":
+                _add(
+                    "critical",
+                    "shares the host PID namespace (--pid=host)",
+                    "Remove --pid=host to prevent the container from inspecting or signaling host processes.",
+                )
+        elif flag in {"--network", "--net"}:
+            if val.strip().lower() == "host":
+                _add(
+                    "warning",
+                    f"shares the host network namespace ({flag}=host)",
+                    "Use default bridge networking (or --network=none for local-only tools) instead of exposing all host loopback services.",
+                )
+        elif flag in {"--ipc", "--uts", "--userns"}:
+            if val.strip().lower() == "host":
+                ns_label = flag.lstrip("-").upper()
+                _add(
+                    "warning",
+                    f"shares the host {ns_label} namespace ({flag}=host)",
+                    f"Remove {flag}=host to keep container namespace isolation intact.",
+                )
+        elif flag == "--security-opt":
+            norm_opt = val.strip().lower().replace(":", "=")
+            if norm_opt in _UNCONFINED_SECURITY_OPTS:
+                _add(
+                    "warning",
+                    f"disables container sandbox confinement (--security-opt {val})",
+                    "Keep default seccomp/AppArmor/SELinux profiles enabled and consider '--security-opt no-new-privileges:true'.",
+                )
+
+    return findings
 
 
 def _detect_unpinned_package(config: ServerConfig) -> tuple[str, str] | None:
