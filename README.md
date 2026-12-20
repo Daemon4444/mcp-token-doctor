@@ -74,6 +74,7 @@ See the full 20-server leaderboard, raw fixtures, CSV/JSON datasets, and one-com
 | `HARDCODED_SECRET` | `critical` | Raw API keys / tokens (`sk-`, `ghp_`, `xoxb-`, `AIza`, `AKIA`, `hf_`, `glpat-`, `sk_live_`, `lin_api_`, `npm_`, `pypi-`, `pplx-`, `gsk_`, `xai-`, `sbp_`, JWTs), embedded DB/HTTP URI passwords, and inline CLI flag / `--header` (`-H`) / Docker `-e KEY=VAL` secrets stored in `env`, `headers`, `url`, or `args` |
 | `INSECURE_HTTP_URL` | `critical` | Non-localhost remote MCP server using plaintext `http://` |
 | `PRIVILEGED_CONTAINER` | `critical` / `warning` | `docker run` / `podman run` MCP server using `--privileged`, container socket mounts (`docker.sock`), host root/credential mounts (`/`, `/etc`, `~/.ssh`, `~/.aws`, `~/.kube`), dangerous Linux caps (`--cap-add=ALL`/`SYS_ADMIN`), `--pid=host`, `--network=host`, or `seccomp=unconfined` |
+| `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | Contradictory MCP `ToolAnnotations` (`readOnlyHint=true` + `destructiveHint=true`), mutating/execution tools mislabeled `readOnlyHint=true` (bypassing client auto-approval prompts), or irreversible delete/drop/destroy/kill/revoke tools explicitly marked `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
 | `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` packages (including secondary `-p`/`--with` deps), `go run` modules, `deno run` (`npm:`/`jsr:`) packages, or `docker run` / `podman run` container images (including `cmd /c`, `sh -c`, and `env`-wrapped commands) invoked without an exact pinned version or digest (flags floating ranges like `^1.0.0`, `~1.2`, `1.x`, `==1.*`) (supply-chain / rug-pull risk) |
@@ -114,7 +115,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.3
+  uses: Daemon4444/mcp-token-doctor@v0.5.4
   with:
     config: .mcp.json
     static-only: "true"
@@ -137,7 +138,7 @@ Add to `.pre-commit-config.yaml` (zero external dependencies):
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.2
+    rev: v0.5.4
     hooks:
       - id: mcp-token-doctor-static   # blocks hardcoded secrets & http:// URLs
       # - id: mcp-token-doctor-strict # also blocks unpinned npx/uvx/docker packages

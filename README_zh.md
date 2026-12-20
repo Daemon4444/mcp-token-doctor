@@ -71,6 +71,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数（含 `--api-key`/`--token`、`--header`/`-H` 与 Docker `-e KEY=VAL`）中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/npm/PyPI/Perplexity/Groq/xAI/Supabase/JWT）与数据库/HTTP URI 明文密码 |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `PRIVILEGED_CONTAINER` | `critical` / `warning` | `docker run` / `podman run` 容器型 MCP Server 使用 `--privileged`、挂载 `docker.sock`、挂载宿主机根目录或凭证目录（`/`、`/etc`、`~/.ssh`、`~/.aws`、`~/.kube`）、危险 Linux 权限（`--cap-add=ALL`/`SYS_ADMIN`）、`--pid=host`、`--network=host` 或关闭 `seccomp`/`AppArmor` 沙箱 |
+| `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | MCP `ToolAnnotations` 自相矛盾（`readOnlyHint=true` 且 `destructiveHint=true`）、写/删/命令执行类工具伪标 `readOnlyHint=true`（绕过客户端自动审批拦截），或不可逆删除/销毁类工具显式标为 `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
 | `UNPINNED_PACKAGE` | `warning` | `npx` / `pnpx` / `bunx` / `bun x` / `npm exec` / `pnpm dlx` / `yarn dlx` / `uvx` / `uv tool run` / `uv run --with` / `pipx run` 包（含多 `-p`/`--with` 副依赖）、`go run` 模块、`deno run`（`npm:`/`jsr:`）包或 `docker run` / `podman run` 容器镜像（含经 `cmd /c`、`sh -c`、`env` 包装的命令）未锁定精确版本或摘要（同步拦截 `^1.0.0`、`~1.2`、`1.x`、`==1.*` 等浮动范围）（供应链 / Rug-Pull 风险） |
@@ -111,7 +112,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.3
+  uses: Daemon4444/mcp-token-doctor@v0.5.4
   with:
     config: .mcp.json
     static-only: "true"
@@ -132,7 +133,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.2
+    rev: v0.5.4
     hooks:
       - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
       # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包

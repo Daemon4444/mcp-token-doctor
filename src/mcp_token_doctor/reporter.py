@@ -66,6 +66,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "container"),
     ),
     (
+        "MISLEADING_TOOL_ANNOTATION",
+        "critical/warning",
+        "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",
+        ("security", "mcp", "annotations"),
+    ),
+    (
         "BLOAT_TOOL_TOKENS",
         "critical/warning",
         "Single MCP tool schema consumes excessive context-window tokens.",

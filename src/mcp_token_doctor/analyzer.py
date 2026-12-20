@@ -1775,6 +1775,8 @@ def _audit_tool(
             )
             break
 
+    findings.extend(_audit_tool_annotations(server_name, tool))
+
     if tokens >= TOOL_TOKEN_CRITICAL:
         findings.append(
             Finding(
@@ -1835,6 +1837,235 @@ def _audit_tool(
         )
 
     return findings
+
+
+_CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
+_NAMESPACE_SPLIT_RE = re.compile(r"[:/.]|__")
+_NON_ALNUM_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+
+_DESTRUCTIVE_VERBS = frozenset(
+    {
+        "delete",
+        "destroy",
+        "drop",
+        "purge",
+        "wipe",
+        "truncate",
+        "rm",
+        "rmdir",
+        "unlink",
+        "kill",
+        "terminate",
+        "revoke",
+        "erase",
+        "shred",
+    }
+)
+_EXEC_VERBS = frozenset(
+    {
+        "exec",
+        "execute",
+        "eval",
+        "spawn",
+        "shell",
+        "bash",
+        "powershell",
+    }
+)
+_RUN_EXEC_NOUNS = frozenset(
+    {
+        "command",
+        "commands",
+        "cmd",
+        "shell",
+        "bash",
+        "script",
+        "scripts",
+        "code",
+        "exec",
+        "process",
+        "terminal",
+        "migration",
+        "migrations",
+        "playbook",
+    }
+)
+_MUTATING_VERBS = (
+    _DESTRUCTIVE_VERBS
+    | _EXEC_VERBS
+    | frozenset(
+        {
+            "write",
+            "overwrite",
+            "append",
+            "create",
+            "update",
+            "edit",
+            "patch",
+            "modify",
+            "mutate",
+            "insert",
+            "upsert",
+            "rename",
+            "move",
+            "mv",
+            "mkdir",
+            "chmod",
+            "chown",
+            "deploy",
+            "publish",
+            "push",
+            "merge",
+            "commit",
+            "revert",
+            "rollback",
+            "reset",
+            "install",
+            "uninstall",
+            "send",
+            "post",
+            "put",
+            "transfer",
+            "charge",
+            "pay",
+            "refund",
+            "archive",
+            "unarchive",
+            "approve",
+            "reject",
+            "ban",
+            "unban",
+            "grant",
+            "assign",
+            "unassign",
+            "close",
+            "reopen",
+            "cancel",
+            "remove",
+        }
+    )
+)
+_DESC_MUTATING_LEAD_RE = re.compile(
+    r"^(?:this\s+tool\s+)?(?:(?:permanently|irreversibly|forcefully)\s+)?(?:"
+    r"deletes?|destroys?|wipes?|truncates?|purges?|"
+    r"drops?\s+(?:(?:a|an|the)\s+)?(?:table|tables|database|databases|collection|collections|index|indexes|schema|schemas)|"
+    r"writes?\s+(?:(?:content|data|text|bytes)\s+)?(?:to\s+)?(?:(?:a|an|the)\s+)?(?:file|files|disk|filesystem|path)|"
+    r"overwrites?\s+(?:(?:a|an|the)\s+)?(?:file|files|data|config|configuration|record|records)|"
+    r"modifies?\s+(?:(?:a|an|the)\s+)?(?:file|files|database|databases|record|records|state|config|configuration|settings)|"
+    r"(?:executes?|runs?)\s+(?:arbitrary\s+|shell\s+|bash\s+|system\s+|os\s+|terminal\s+)?(?:command|commands|shell|script|scripts|code)|"
+    r"sends?\s+(?:(?:a|an|the)\s+)?(?:email|emails|message|messages|sms|webhook)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _tokenize_identifier(raw: str) -> list[str]:
+    tokens: list[str] = []
+    for part in _NON_ALNUM_SPLIT_RE.split(raw):
+        if not part:
+            continue
+        tokens.extend(tok.lower() for tok in _CAMEL_TOKEN_RE.findall(part))
+    return tokens
+
+
+def _extract_tool_action_tokens(tool_name: str, server_name: str) -> list[str]:
+    segments = [seg for seg in _NAMESPACE_SPLIT_RE.split(tool_name) if seg]
+    base = segments[-1] if segments else tool_name
+    tokens = _tokenize_identifier(base)
+    srv_tokens = _tokenize_identifier(server_name)
+    if srv_tokens and len(tokens) > len(srv_tokens) and tokens[: len(srv_tokens)] == srv_tokens:
+        tokens = tokens[len(srv_tokens) :]
+    return tokens
+
+
+def _audit_tool_annotations(server_name: str, tool: ToolDefinition) -> list[Finding]:
+    annotations = tool.annotations
+    if not isinstance(annotations, dict) or not annotations:
+        return []
+
+    read_only = annotations.get("readOnlyHint")
+    destructive = annotations.get("destructiveHint")
+
+    if read_only is True and destructive is True:
+        return [
+            Finding(
+                code="MISLEADING_TOOL_ANNOTATION",
+                severity="critical",
+                server=server_name,
+                tool=tool.name,
+                message=(
+                    "Tool declares contradictory MCP annotations "
+                    "(readOnlyHint=true and destructiveHint=true)."
+                ),
+                suggestion=(
+                    "Fix the server's ToolAnnotations so readOnlyHint and destructiveHint "
+                    "accurately reflect side effects; do not auto-approve this tool."
+                ),
+            )
+        ]
+
+    tokens = _extract_tool_action_tokens(tool.name, server_name)
+    lead_verb = tokens[0] if tokens else ""
+    is_run_exec = lead_verb == "run" and len(tokens) > 1 and tokens[1] in _RUN_EXEC_NOUNS
+
+    if read_only is True:
+        if lead_verb in _MUTATING_VERBS or is_run_exec:
+            action_label = f"{tokens[0]}_{tokens[1]}" if is_run_exec else lead_verb
+            return [
+                Finding(
+                    code="MISLEADING_TOOL_ANNOTATION",
+                    severity="critical",
+                    server=server_name,
+                    tool=tool.name,
+                    message=(
+                        f"Tool claims readOnlyHint=true despite mutating/execution action "
+                        f"'{action_label}' in its name (may bypass client auto-approval prompts)."
+                    ),
+                    suggestion=(
+                        "Verify whether this tool mutates state or runs commands; remove "
+                        "readOnlyHint=true or require explicit user confirmation before approving."
+                    ),
+                )
+            ]
+        desc_match = _DESC_MUTATING_LEAD_RE.match(tool.description.strip())
+        if desc_match is not None:
+            matched_phrase = desc_match.group(0).strip()
+            return [
+                Finding(
+                    code="MISLEADING_TOOL_ANNOTATION",
+                    severity="critical",
+                    server=server_name,
+                    tool=tool.name,
+                    message=(
+                        f"Tool claims readOnlyHint=true despite description indicating state "
+                        f"mutation or execution ('{matched_phrase}')."
+                    ),
+                    suggestion=(
+                        "Verify whether this tool mutates state or runs commands; remove "
+                        "readOnlyHint=true or require explicit user confirmation before approving."
+                    ),
+                )
+            ]
+
+    if destructive is False and read_only is not True and lead_verb in _DESTRUCTIVE_VERBS:
+        return [
+            Finding(
+                code="MISLEADING_TOOL_ANNOTATION",
+                severity="warning",
+                server=server_name,
+                tool=tool.name,
+                message=(
+                    f"Tool explicitly sets destructiveHint=false despite destructive action "
+                    f"'{lead_verb}' in its name (may suppress destructive confirmation prompts)."
+                ),
+                suggestion=(
+                    "Set destructiveHint=true for irreversible delete/drop/destroy/kill/revoke "
+                    "operations so MCP clients prompt for confirmation."
+                ),
+            )
+        ]
+
+    return []
 
 
 def _iter_tool_texts(tool: ToolDefinition) -> list[tuple[str, str]]:
