@@ -66,6 +66,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "container"),
     ),
     (
+        "OVERBROAD_PATH_SCOPE",
+        "critical/warning",
+        "Stdio MCP server passes a filesystem root, system directory, user home directory, or sensitive credential path in CLI arguments.",
+        ("security", "mcp", "filesystem"),
+    ),
+    (
         "MISLEADING_TOOL_ANNOTATION",
         "critical/warning",
         "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",

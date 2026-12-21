@@ -71,6 +71,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | `HARDCODED_SECRET` | `critical` | `env`、`headers`、`url` 或启动参数（含 `--api-key`/`--token`、`--header`/`-H` 与 Docker `-e KEY=VAL`）中疑似硬编码的 API Key / Token（含 HF/GitLab/Stripe/Linear/npm/PyPI/Perplexity/Groq/xAI/Supabase/JWT）与数据库/HTTP URI 明文密码 |
 | `INSECURE_HTTP_URL` | `critical` | 非本机远程 MCP 服务端使用明文 `http://` |
 | `PRIVILEGED_CONTAINER` | `critical` / `warning` | `docker run` / `podman run` 容器型 MCP Server 使用 `--privileged`、挂载 `docker.sock`、挂载宿主机根目录或凭证目录（`/`、`/etc`、`~/.ssh`、`~/.aws`、`~/.kube`）、危险 Linux 权限（`--cap-add=ALL`/`SYS_ADMIN`）、`--pid=host`、`--network=host` 或关闭 `seccomp`/`AppArmor` 沙箱 |
+| `OVERBROAD_PATH_SCOPE` | `critical` / `warning` | 本地 Stdio MCP Server 启动参数传入文件系统根目录（`/`、`C:\`）、敏感系统目录（`/etc`、`/root`、`/proc`、`/dev`、`docker.sock`）、凭证路径（`~/.ssh`、`~/.aws`、`~/.kube`、`~/.claude.json`）或整个用户主目录（`~`、`$HOME`、`/Users/<user>`、`/home/<user>`、`C:\Users\<user>`）（兼容 `deno run --allow-read`/`--allow-write` 及 `sh -c`/`cmd /c`/`env` 包装） |
 | `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | MCP `ToolAnnotations` 自相矛盾（`readOnlyHint=true` 且 `destructiveHint=true`）、写/删/命令执行类工具伪标 `readOnlyHint=true`（绕过客户端自动审批拦截），或不可逆删除/销毁类工具显式标为 `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |

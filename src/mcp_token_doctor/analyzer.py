@@ -639,6 +639,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
 
     findings.extend(_audit_cli_arg_secrets(config))
     findings.extend(_audit_container_security(config))
+    findings.extend(_audit_overbroad_path_scope(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -1714,6 +1715,266 @@ def _audit_container_security(config: ServerConfig) -> list[Finding]:
                     f"disables container sandbox confinement (--security-opt {val})",
                     "Keep default seccomp/AppArmor/SELinux profiles enabled and consider '--security-opt no-new-privileges:true'.",
                 )
+
+    return findings
+
+
+_CLI_SENSITIVE_CREDENTIAL_SEGMENTS = _SENSITIVE_CREDENTIAL_MOUNT_SEGMENTS + (
+    "/.cursor/mcp.json",
+    "/claude_desktop_config.json",
+)
+_POSIX_USER_HOME_RE = re.compile(r"^/(?:users|home)/[^/]+$")
+_WIN_USER_HOME_RE = re.compile(r"^[a-z]:/users/[^/]+$")
+_WIN_ALL_USERS_RE = re.compile(r"^[a-z]:/users$")
+_URL_OR_ROUTE_FLAG_RE = re.compile(
+    r"(?:^|[-_])(?:url|uri|endpoint|route|sse|mount[-_]?path|base[-_]?path|url[-_]?path|"
+    r"http[-_]?path|api[-_]?path|path[-_]?prefix|prefix|callback|redirect|origin|host|"
+    r"proxy|registry|index|index[-_]?url|extra[-_]?index[-_]?url|default[-_]?index)(?:$|[-_])",
+    re.IGNORECASE,
+)
+_FS_PATH_FLAG_RE = re.compile(
+    r"^(?:root|roots|dir|dirs|directory|directories|allowed[-_]?dir|allowed[-_]?dirs|"
+    r"allowed[-_]?path|allowed[-_]?paths|path|paths|workspace|workspaces|repo|repository|"
+    r"folder|folders|cwd|working[-_]?dir|work[-_]?dir|base[-_]?dir|data[-_]?dir|vault|"
+    r"fs[-_]?root|chdir|allow[-_]?read|allow[-_]?write)$",
+    re.IGNORECASE,
+)
+_MULTI_PATH_FLAGS = frozenset(
+    {
+        "--allow-read",
+        "--allow-write",
+        "--allowed-dirs",
+        "--allowed-paths",
+        "--roots",
+        "--dirs",
+        "--paths",
+    }
+)
+_NON_PATH_VALUE_FLAGS = frozenset(
+    {
+        "-e",
+        "--env",
+        "-H",
+        "--header",
+        "-c",
+        "--eval",
+        "--code",
+        "--call",
+        "-p",
+        "--package",
+        "--from",
+        "--spec",
+        "--with",
+        "--with-requirements",
+        "--python",
+        "--shell",
+        "--import-map",
+        "--lock",
+        "--cert",
+        "--seed",
+        "--location",
+        "--ext",
+        "--preload",
+        "-tags",
+        "-ldflags",
+        "-gcflags",
+        "-asmflags",
+        "-mod",
+        "-exec",
+        "--port",
+        "--host",
+        "--log-level",
+        "--transport",
+        "--mode",
+        "--name",
+        "--timeout",
+    }
+)
+
+
+def _normalize_cli_path(raw: str) -> str | None:
+    stripped = raw.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}:
+        stripped = stripped[1:-1].strip()
+    if not stripped:
+        return None
+    lower = stripped.lower()
+    if lower.startswith("file://"):
+        stripped = stripped[len("file://") :]
+        # file:///C:/ -> C:/
+        if (
+            len(stripped) >= 4
+            and stripped[0] == "/"
+            and stripped[1].isalpha()
+            and stripped[2] == ":"
+        ):
+            stripped = stripped[1:]
+        if not stripped:
+            return None
+    elif "://" in stripped:
+        return None
+
+    normalized = stripped.replace("\\", "/")
+    while "//" in normalized and not normalized.startswith("//./"):
+        normalized = normalized.replace("//", "/")
+    # Preserve Windows drive root as "C:/" while stripping trailing slash elsewhere.
+    if (
+        len(normalized) > 1
+        and normalized.endswith("/")
+        and not (len(normalized) == 3 and normalized[0].isalpha() and normalized[1] == ":")
+    ):
+        normalized = normalized.rstrip("/")
+    return normalized
+
+
+def _classify_cli_path_risk(
+    raw_path: str, *, allow_root_and_home: bool = True
+) -> tuple[str, str, str] | None:
+    normalized = _normalize_cli_path(raw_path)
+    if normalized is None:
+        return None
+    lower = normalized.lower()
+
+    if any(
+        lower == suffix.lstrip("/") or lower.endswith(suffix)
+        for suffix in _CONTAINER_SOCKET_SUFFIXES
+    ):
+        return (
+            "critical",
+            f"passes container runtime socket '{raw_path}' (grants host root-equivalent control)",
+            "Do not pass host container sockets to MCP servers; isolate tools without host Docker/Podman control.",
+        )
+
+    for seg in _CLI_SENSITIVE_CREDENTIAL_SEGMENTS:
+        if lower == seg or lower.endswith(seg) or f"{seg}/" in lower:
+            return (
+                "critical",
+                f"exposes sensitive host credential path '{raw_path}'",
+                "Scope MCP server path arguments to a dedicated project directory instead of host credential directories or AI client config files.",
+            )
+
+    if not allow_root_and_home:
+        return None
+
+    is_windows_drive_root = (
+        len(lower) in {2, 3} and lower[0].isalpha() and lower[1] == ":" and lower[2:] in {"", "/"}
+    )
+    if (
+        lower in _SENSITIVE_SYSTEM_MOUNT_PATHS
+        or lower in {"/etc/passwd", "/etc/shadow"}
+        or is_windows_drive_root
+    ):
+        return (
+            "critical",
+            f"grants overly broad filesystem access to '{raw_path}'",
+            "Restrict MCP server path arguments to a specific project subdirectory instead of the filesystem root or system directories.",
+        )
+
+    if lower in {"/users", "/home"} or _WIN_ALL_USERS_RE.fullmatch(lower):
+        return (
+            "critical",
+            f"exposes all user home directories via '{raw_path}'",
+            "Restrict MCP server path arguments to a single project subdirectory instead of all user home directories.",
+        )
+
+    if (
+        lower in {"~", "$home", "${home}", "%userprofile%", "%home%"}
+        or _POSIX_USER_HOME_RE.fullmatch(lower)
+        or _WIN_USER_HOME_RE.fullmatch(lower)
+    ):
+        return (
+            "warning",
+            f"grants access to entire user home directory '{raw_path}' (includes ~/.ssh, ~/.aws, and AI client configs)",
+            "Scope MCP server path arguments to a dedicated workspace subdirectory (e.g. ~/projects/my-app) instead of your entire home directory.",
+        )
+
+    return None
+
+
+def _audit_overbroad_path_scope(config: ServerConfig) -> list[Finding]:
+    if config.transport != "stdio" or not config.command or not config.args:
+        return []
+    # Container mounts are audited by PRIVILEGED_CONTAINER; post-image args are in-container paths.
+    if _extract_container_run_args(config) is not None:
+        return []
+
+    _inner_cmd, args, _ = _unwrap_command_and_args(config.command, config.args)
+    if not args:
+        return []
+
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _record(candidate: str, *, allow_root_and_home: bool) -> None:
+        risk = _classify_cli_path_risk(candidate, allow_root_and_home=allow_root_and_home)
+        if risk is None:
+            return
+        severity, detail, suggestion = risk
+        key = (severity, detail)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="OVERBROAD_PATH_SCOPE",
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=f"Server CLI args {detail} inside {config.source_path}.",
+                suggestion=suggestion,
+            )
+        )
+
+    def _record_value(flag: str, val: str, *, allow_root_and_home: bool) -> None:
+        if flag.lower() in _MULTI_PATH_FLAGS:
+            for item in val.split(","):
+                if item.strip():
+                    _record(item.strip(), allow_root_and_home=allow_root_and_home)
+        else:
+            _record(val, allow_root_and_home=allow_root_and_home)
+
+    after_double_dash = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if not after_double_dash and arg == "--":
+            after_double_dash = True
+            i += 1
+            continue
+
+        if not after_double_dash and arg.startswith("-") and arg != "-":
+            if "=" in arg:
+                flag, val = arg.split("=", 1)
+                flag_key = flag.lstrip("-")
+                if flag in _NON_PATH_VALUE_FLAGS or _URL_OR_ROUTE_FLAG_RE.search(flag_key):
+                    i += 1
+                    continue
+                is_fs_flag = bool(_FS_PATH_FLAG_RE.fullmatch(flag_key))
+                _record_value(flag, val, allow_root_and_home=is_fs_flag)
+                i += 1
+                continue
+
+            flag_key = arg.lstrip("-")
+            if arg in _NON_PATH_VALUE_FLAGS or _URL_OR_ROUTE_FLAG_RE.search(flag_key):
+                i += 2 if i + 1 < len(args) else 1
+                continue
+
+            # Deno --allow-read / --allow-write without '=' is boolean; do not consume next token.
+            if arg.lower() in {"--allow-read", "--allow-write"}:
+                i += 1
+                continue
+
+            if (arg == "-C" or _FS_PATH_FLAG_RE.fullmatch(flag_key)) and i + 1 < len(args):
+                next_arg = args[i + 1]
+                if not next_arg.startswith("-"):
+                    _record_value(arg, next_arg, allow_root_and_home=True)
+                    i += 2
+                    continue
+
+            i += 1
+            continue
+
+        _record(arg, allow_root_and_home=True)
+        i += 1
 
     return findings
 
