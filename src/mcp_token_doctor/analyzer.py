@@ -640,6 +640,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings.extend(_audit_cli_arg_secrets(config))
     findings.extend(_audit_container_security(config))
     findings.extend(_audit_overbroad_path_scope(config))
+    findings.extend(_audit_insecure_runtime_config(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -1974,6 +1975,310 @@ def _audit_overbroad_path_scope(config: ServerConfig) -> list[Finding]:
             continue
 
         _record(arg, allow_root_and_home=True)
+        i += 1
+
+    return findings
+
+
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+_TLS_DISABLE_FALSY_ENVS: dict[str, str] = {
+    "NODE_TLS_REJECT_UNAUTHORIZED": "disables TLS certificate verification for Node.js",
+    "PYTHONHTTPSVERIFY": "disables TLS certificate verification for Python HTTPS",
+    "NPM_CONFIG_STRICT_SSL": "disables strict TLS verification for npm",
+    "YARN_STRICT_SSL": "disables strict TLS verification for Yarn",
+    "SSL_VERIFY": "disables TLS certificate verification",
+    "VERIFY_SSL": "disables TLS certificate verification",
+    "TLS_VERIFY": "disables TLS certificate verification",
+    "HTTPS_VERIFY": "disables TLS certificate verification",
+}
+_TLS_DISABLE_TRUTHY_ENVS: dict[str, str] = {
+    "GIT_SSL_NO_VERIFY": "disables TLS certificate verification for Git",
+    "CURL_INSECURE": "disables TLS certificate verification for curl",
+}
+_INSECURE_HOST_ENVS = frozenset({"UV_INSECURE_HOST", "PIP_TRUSTED_HOST"})
+_DYNAMIC_LINKER_INJECTION_ENVS = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_FORCE_FLAT_NAMESPACE",
+    }
+)
+_GENERIC_TLS_BYPASS_FLAGS = frozenset(
+    {
+        "--insecure-tls",
+        "--no-tls-verify",
+        "--skip-tls-verify",
+        "--tls-skip-verify",
+        "--ignore-ssl-errors",
+        "--disable-ssl-verify",
+        "--no-check-certificate",
+    }
+)
+_NODE_INSPECT_ALL_IFACES_RE = re.compile(
+    r"^--inspect(?:-brk|-wait)?=(?:0\.0\.0\.0|\[::\]|::)(?::\d+)?$",
+    re.IGNORECASE,
+)
+
+
+def _extract_container_inline_envs(config: ServerConfig) -> list[tuple[str, str]]:
+    container_run = _extract_container_run_args(config)
+    if container_run is None:
+        return []
+    _runner_cmd, run_args = container_run
+    envs: list[tuple[str, str]] = []
+    i = 0
+    while i < len(run_args):
+        arg = run_args[i]
+        if arg == "--":
+            break
+        spec: str | None = None
+        if arg in {"-e", "--env"} and i + 1 < len(run_args):
+            spec = run_args[i + 1]
+            i += 2
+        elif arg.startswith("--env="):
+            spec = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("-e") and len(arg) > 2:
+            spec = arg[2:]
+            i += 1
+        else:
+            if arg in _DOCKER_VALUE_FLAGS:
+                i += 2
+                continue
+            if not arg.startswith("-"):
+                break
+            i += 1
+            continue
+        if spec and "=" in spec:
+            key, val = spec.split("=", 1)
+            if key:
+                envs.append((key, val))
+    return envs
+
+
+def _audit_node_runtime_tokens(
+    tokens: list[str] | tuple[str, ...],
+    *,
+    source_label: str,
+) -> list[tuple[str, str, str]]:
+    issues: list[tuple[str, str, str]] = []
+    for raw_tok in tokens:
+        tok = raw_tok.strip()
+        lower = tok.lower()
+        if _NODE_INSPECT_ALL_IFACES_RE.fullmatch(tok):
+            issues.append(
+                (
+                    "critical",
+                    f"{source_label} exposes Node.js debugger on all network interfaces via '{tok}'",
+                    "Bind the debugger to localhost (127.0.0.1) or remove --inspect flags from shared MCP configs.",
+                )
+            )
+        elif lower == "--reject-unauthorized=0":
+            issues.append(
+                (
+                    "critical",
+                    f"{source_label} disables Node.js TLS certificate verification via '{tok}'",
+                    "Remove '--reject-unauthorized=0' and configure trusted CA certificates instead.",
+                )
+            )
+        elif lower == "--insecure-http-parser":
+            issues.append(
+                (
+                    "warning",
+                    f"{source_label} weakens Node.js HTTP parsing via '--insecure-http-parser'",
+                    "Remove '--insecure-http-parser' to preserve strict HTTP request-smuggling protections.",
+                )
+            )
+        elif lower in {"--tls-min-v1.0", "--tls-min-v1.1"}:
+            issues.append(
+                (
+                    "warning",
+                    f"{source_label} lowers minimum TLS protocol version via '{tok}'",
+                    "Remove legacy TLS downgrade flags and require TLS 1.2+.",
+                )
+            )
+    return issues
+
+
+def _audit_insecure_runtime_config(config: ServerConfig) -> list[Finding]:
+    """Detect TLS verification bypasses, linker injection env vars, and exposed debuggers."""
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(severity: str, detail: str, suggestion: str) -> None:
+        key = (severity, detail)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="INSECURE_RUNTIME_CONFIG",
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=f"Server {detail} inside {config.source_path}.",
+                suggestion=suggestion,
+            )
+        )
+
+    env_entries: list[tuple[str, str, str]] = [("env", k, v) for k, v in config.env.items()]
+
+    inner_cmd = ""
+    inner_args: tuple[str, ...] = ()
+    if config.transport == "stdio" and config.command:
+        inner_cmd, inner_args, inline_envs = _unwrap_command_and_args(config.command, config.args)
+        for k, v in inline_envs:
+            env_entries.append(("inline env", k, v))
+        for k, v in _extract_container_inline_envs(config):
+            env_entries.append(("container env", k, v))
+
+    for env_source, raw_key, raw_val in env_entries:
+        key_upper = raw_key.strip().upper()
+        val_clean = raw_val.strip()
+        val_lower = val_clean.lower()
+
+        if key_upper in _TLS_DISABLE_FALSY_ENVS and val_lower in _FALSY_ENV_VALUES:
+            reason = _TLS_DISABLE_FALSY_ENVS[key_upper]
+            _add(
+                "critical",
+                f"{env_source} '{raw_key}={val_clean}' {reason}",
+                f"Remove '{raw_key}={val_clean}' and trust corporate/custom CAs via NODE_EXTRA_CA_CERTS or SSL_CERT_FILE.",
+            )
+            continue
+
+        if key_upper in _TLS_DISABLE_TRUTHY_ENVS and val_lower in _TRUTHY_ENV_VALUES:
+            reason = _TLS_DISABLE_TRUTHY_ENVS[key_upper]
+            _add(
+                "critical",
+                f"{env_source} '{raw_key}={val_clean}' {reason}",
+                f"Remove '{raw_key}={val_clean}' and configure trusted CA certificates instead of disabling TLS verification.",
+            )
+            continue
+
+        if key_upper in _INSECURE_HOST_ENVS and val_clean:
+            hosts = [h.strip() for h in re.split(r"[,\s]+", val_clean) if h.strip()]
+            if "*" in hosts:
+                _add(
+                    "critical",
+                    f"{env_source} '{raw_key}={val_clean}' disables TLS verification for all package hosts",
+                    f"Remove wildcard '{raw_key}' and configure a trusted CA bundle instead.",
+                )
+            elif hosts:
+                _add(
+                    "warning",
+                    f"{env_source} '{raw_key}={val_clean}' bypasses TLS verification for package hosts",
+                    f"Remove '{raw_key}' and trust your internal mirror CA certificate instead.",
+                )
+            continue
+
+        if key_upper in _DYNAMIC_LINKER_INJECTION_ENVS and val_clean:
+            _add(
+                "critical",
+                f"{env_source} sets dynamic linker injection variable '{raw_key}'",
+                f"Remove '{raw_key}' from MCP server configuration; preloading arbitrary shared libraries enables code injection.",
+            )
+            continue
+
+        if key_upper == "NODE_OPTIONS" and val_clean:
+            try:
+                node_tokens = shlex.split(val_clean)
+            except ValueError:
+                node_tokens = val_clean.split()
+            for sev, detail, suggestion in _audit_node_runtime_tokens(
+                node_tokens, source_label=f"{env_source} 'NODE_OPTIONS'"
+            ):
+                _add(sev, detail, suggestion)
+
+    if config.transport != "stdio" or not inner_cmd or not inner_args:
+        return findings
+
+    norm_cmd = _normalize_cmd_name(inner_cmd)
+    if norm_cmd in {"docker", "podman"}:
+        return findings
+
+    is_pip_cmd = norm_cmd in {"pip", "pip3", "pipx"} or (
+        norm_cmd in {"python", "python3"}
+        and len(inner_args) >= 2
+        and inner_args[0] == "-m"
+        and inner_args[1] == "pip"
+    )
+
+    if norm_cmd in {"node", "nodejs", "tsx", "ts-node"}:
+        for sev, detail, suggestion in _audit_node_runtime_tokens(
+            inner_args, source_label=f"CLI args ({norm_cmd})"
+        ):
+            _add(sev, detail, suggestion)
+
+    i = 0
+    while i < len(inner_args):
+        arg = inner_args[i]
+        if arg == "--":
+            break
+        lower = arg.lower()
+
+        if lower == "--unsafely-ignore-certificate-errors" or lower.startswith(
+            "--unsafely-ignore-certificate-errors="
+        ):
+            _add(
+                "critical",
+                f"CLI arg '{arg}' disables Deno TLS certificate verification",
+                "Remove '--unsafely-ignore-certificate-errors' and configure trusted certificates with '--cert'.",
+            )
+            i += 1
+            continue
+
+        if lower in _GENERIC_TLS_BYPASS_FLAGS:
+            _add(
+                "critical",
+                f"CLI arg '{arg}' disables TLS certificate verification",
+                f"Remove '{arg}' and configure trusted CA certificates instead.",
+            )
+            i += 1
+            continue
+
+        if norm_cmd == "curl" and (arg == "-k" or lower == "--insecure"):
+            _add(
+                "critical",
+                f"CLI arg '{arg}' disables TLS certificate verification for curl",
+                f"Remove '{arg}' from curl invocations and trust the server certificate properly.",
+            )
+            i += 1
+            continue
+
+        if norm_cmd in {"uv", "uvx"} and (
+            lower == "--allow-insecure-host" or lower.startswith("--allow-insecure-host=")
+        ):
+            host = (
+                arg.split("=", 1)[1].strip()
+                if "=" in arg
+                else (inner_args[i + 1].strip() if i + 1 < len(inner_args) else "")
+            )
+            sev = "critical" if host == "*" else "warning"
+            _add(
+                sev,
+                f"CLI arg '--allow-insecure-host {host or '<host>'}' bypasses TLS verification in {norm_cmd}",
+                "Remove '--allow-insecure-host' and configure a trusted CA bundle via SSL_CERT_FILE.",
+            )
+            i += 1 if "=" in arg else 2
+            continue
+
+        if is_pip_cmd and (lower == "--trusted-host" or lower.startswith("--trusted-host=")):
+            host = (
+                arg.split("=", 1)[1].strip()
+                if "=" in arg
+                else (inner_args[i + 1].strip() if i + 1 < len(inner_args) else "")
+            )
+            sev = "critical" if host == "*" else "warning"
+            _add(
+                sev,
+                f"CLI arg '--trusted-host {host or '<host>'}' bypasses TLS verification in pip",
+                "Remove '--trusted-host' and trust your internal mirror CA certificate instead.",
+            )
+            i += 1 if "=" in arg else 2
+            continue
+
         i += 1
 
     return findings

@@ -72,6 +72,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "filesystem"),
     ),
     (
+        "INSECURE_RUNTIME_CONFIG",
+        "critical/warning",
+        "MCP server disables TLS certificate verification, injects dynamic linker preloads (LD_PRELOAD/DYLD_INSERT_LIBRARIES), or exposes a debugger on all interfaces.",
+        ("security", "mcp", "runtime", "tls"),
+    ),
+    (
         "MISLEADING_TOOL_ANNOTATION",
         "critical/warning",
         "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",
