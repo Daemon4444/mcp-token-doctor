@@ -73,6 +73,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | `PRIVILEGED_CONTAINER` | `critical` / `warning` | `docker run` / `podman run` 容器型 MCP Server 使用 `--privileged`、挂载 `docker.sock`、挂载宿主机根目录或凭证目录（`/`、`/etc`、`~/.ssh`、`~/.aws`、`~/.kube`）、危险 Linux 权限（`--cap-add=ALL`/`SYS_ADMIN`）、`--pid=host`、`--network=host` 或关闭 `seccomp`/`AppArmor` 沙箱 |
 | `OVERBROAD_PATH_SCOPE` | `critical` / `warning` | 本地 Stdio MCP Server 启动参数传入文件系统根目录（`/`、`C:\`）、敏感系统目录（`/etc`、`/root`、`/proc`、`/dev`、`docker.sock`）、凭证路径（`~/.ssh`、`~/.aws`、`~/.kube`、`~/.claude.json`）或整个用户主目录（`~`、`$HOME`、`/Users/<user>`、`/home/<user>`、`C:\Users\<user>`）（兼容 `deno run --allow-read`/`--allow-write` 及 `sh -c`/`cmd /c`/`env` 包装） |
 | `INSECURE_RUNTIME_CONFIG` | `critical` / `warning` | MCP Server 的 `env`、容器 `-e` 或启动参数关闭 TLS 证书校验（`NODE_TLS_REJECT_UNAUTHORIZED=0`、`PYTHONHTTPSVERIFY=0`、`GIT_SSL_NO_VERIFY=true`、`NPM_CONFIG_STRICT_SSL=false`、`deno --unsafely-ignore-certificate-errors`、`uvx --allow-insecure-host`、`curl -k`）、注入动态链接库劫持变量（`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`），或在 `NODE_OPTIONS`/`node` 参数中将调试器暴露到全网卡（`--inspect=0.0.0.0`） |
+| `UNSAFE_COMMAND_WRAPPER` | `critical` / `warning` | 本地 Stdio MCP Server 使用提权包装（`sudo`/`doas`/`pkexec`/`runas`/`gsudo`）、远程脚本管道执行（`curl ... \| sh`、PowerShell `irm ... \| iex`）、编码/混淆执行（`powershell -EncodedCommand`、`base64 -d \| sh`、混淆内联 `python -c`/`node -e`），或串联 Shell 运算符（`&&`、`;`、`\|`、`$(...)`）与内联解释器求值（`python -c`、`node -e`、`deno eval`） |
 | `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | MCP `ToolAnnotations` 自相矛盾（`readOnlyHint=true` 且 `destructiveHint=true`）、写/删/命令执行类工具伪标 `readOnlyHint=true`（绕过客户端自动审批拦截），或不可逆删除/销毁类工具显式标为 `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
@@ -114,7 +115,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.6
+  uses: Daemon4444/mcp-token-doctor@v0.5.7
   with:
     config: .mcp.json
     static-only: "true"
@@ -135,7 +136,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.6
+    rev: v0.5.7
     hooks:
       - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
       # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包

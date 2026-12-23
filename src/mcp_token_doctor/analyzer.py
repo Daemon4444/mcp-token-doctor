@@ -641,6 +641,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings.extend(_audit_container_security(config))
     findings.extend(_audit_overbroad_path_scope(config))
     findings.extend(_audit_insecure_runtime_config(config))
+    findings.extend(_audit_unsafe_command_wrapper(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -2280,6 +2281,368 @@ def _audit_insecure_runtime_config(config: ServerConfig) -> list[Finding]:
             continue
 
         i += 1
+
+    return findings
+
+
+_PRIVILEGE_ESCALATION_COMMANDS = frozenset({"sudo", "doas", "pkexec", "su", "runas", "gsudo"})
+_POWERSHELL_COMMANDS = frozenset({"powershell", "pwsh"})
+_POWERSHELL_ENCODED_FLAGS = frozenset(
+    {
+        "-e",
+        "-en",
+        "-enc",
+        "-enco",
+        "-encod",
+        "-encode",
+        "-encoded",
+        "-encodedc",
+        "-encodedco",
+        "-encodedcom",
+        "-encodedcomm",
+        "-encodedcomma",
+        "-encodedcomman",
+        "-encodedcommand",
+        "/e",
+        "/en",
+        "/enc",
+        "/encodedcommand",
+    }
+)
+_POWERSHELL_COMMAND_FLAGS = frozenset(
+    {
+        "-c",
+        "-co",
+        "-com",
+        "-comm",
+        "-comma",
+        "-comman",
+        "-command",
+        "/c",
+        "/command",
+    }
+)
+_PIPE_TO_SHELL_RE = re.compile(
+    r"\b(?:curl|wget|fetch|xh)\b[^\n]*\|\s*(?:sudo\s+)?(?:env\s+)?"
+    r"(?:sh|bash|zsh|dash|ksh|ash|python(?:3(?:\.\d+)?)?|node|nodejs|deno|bun|perl|ruby|php|pwsh|powershell)\b",
+    re.IGNORECASE,
+)
+_PROC_SUB_FETCH_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:sh|bash|zsh|dash|ksh|source|\.)\s+<\(\s*(?:curl|wget|fetch)\b",
+    re.IGNORECASE,
+)
+_PS_DOWNLOAD_CRADLE_RE = re.compile(
+    r"(?:\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b[^\n]*"
+    r"(?:\|\s*(?:iex|invoke-expression)\b)|"
+    r"\b(?:iex|invoke-expression)\b[^\n]*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b)",
+    re.IGNORECASE,
+)
+_BASE64_PIPE_EXEC_RE = re.compile(
+    r"\bbase64\b[^\n]*(?:-[A-Za-z]*[dD][A-Za-z]*|--decode)\b[^\n]*\|\s*"
+    r"(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python(?:3(?:\.\d+)?)?|node|perl|ruby|php|eval)\b",
+    re.IGNORECASE,
+)
+_EVAL_SUBSHELL_RE = re.compile(r"""(?:^|[;&|]\s*)eval\s+(?:["']?\$\(|["']?`)""")
+_SHELL_PRIV_ESC_RE = re.compile(
+    r"(?:^|[;&|`]\s*|\$\(\s*)(?:(?:exec|command)\s+)?(?P<priv>sudo|doas|pkexec|gsudo|runas)\b",
+    re.IGNORECASE,
+)
+_INLINE_OBFUSCATION_RE = re.compile(
+    r"(?:base64\.(?:b64decode|urlsafe_b64decode)|Buffer\.from\([^)]*['\"]base64['\"]|"
+    r"\batob\s*\(|String\.fromCharCode\s*\(|exec\s*\(\s*__import__\b)",
+    re.IGNORECASE,
+)
+_SHELL_CHAIN_OP_RE = re.compile(r"(&&|\|\||[;|`<>]|\$\()")
+_PYTHON_CMD_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$|^py$")
+
+
+def _strip_quoted_for_shell_ops(script: str) -> str:
+    """Mask single- and double-quoted literals while preserving POSIX command substitutions inside double quotes."""
+    out: list[str] = []
+    i = 0
+    n = len(script)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = script[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and script[i + 1] == "(":
+                out.append("$(")
+                i += 2
+                continue
+            if ch == "`":
+                out.append("`")
+                i += 1
+                continue
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_shell_wrapper_script(cmd: str, args: tuple[str, ...]) -> tuple[str, str] | None:
+    """Return ``(shell_label, script)`` when ``cmd`` invokes a shell with an inline command string."""
+    norm = _normalize_cmd_name(cmd)
+    if norm in _POSIX_SHELLS:
+        for i, tok in enumerate(args):
+            if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
+                if i + 1 < len(args):
+                    return norm, args[i + 1]
+                return None
+    if norm == "cmd":
+        for i, tok in enumerate(args):
+            if tok.lower() in {"/c", "/k"}:
+                if i + 1 < len(args):
+                    return "cmd", " ".join(args[i + 1 :])
+                return None
+    if norm in _POWERSHELL_COMMANDS:
+        for i, tok in enumerate(args):
+            if tok.lower() in _POWERSHELL_COMMAND_FLAGS:
+                if i + 1 < len(args):
+                    return norm, " ".join(args[i + 1 :])
+                return None
+    return None
+
+
+def _detect_inline_eval(cmd: str, args: tuple[str, ...]) -> tuple[str, str, str] | None:
+    """Detect inline code execution flags (e.g. ``python -c``, ``node -e``, ``deno eval``).
+
+    Returns ``(interpreter, flag, payload)`` or ``None``.
+    """
+    norm = _normalize_cmd_name(cmd)
+    if _PYTHON_CMD_RE.match(norm):
+        for i, tok in enumerate(args):
+            if tok == "--":
+                break
+            if tok == "-c":
+                payload = args[i + 1] if i + 1 < len(args) else ""
+                return norm, "-c", payload
+            if tok.startswith("-c") and len(tok) > 2:
+                return norm, "-c", tok[2:]
+            if tok == "-m" or (not tok.startswith("-")):
+                break
+        return None
+
+    if norm in {"node", "nodejs", "bun"}:
+        for i, tok in enumerate(args):
+            if tok == "--":
+                break
+            lower = tok.lower()
+            if lower in {"-e", "--eval", "-p", "--print"}:
+                payload = args[i + 1] if i + 1 < len(args) else ""
+                return norm, tok, payload
+            for prefix in ("--eval=", "--print="):
+                if lower.startswith(prefix):
+                    return norm, prefix[:-1], tok.split("=", 1)[1]
+            if not tok.startswith("-"):
+                break
+        return None
+
+    if norm == "deno":
+        for i, tok in enumerate(args):
+            if tok.startswith("-"):
+                continue
+            if tok == "eval":
+                payload = " ".join(args[i + 1 :])
+                return "deno", "eval", payload
+            break
+        return None
+
+    if norm in {"ruby", "perl"}:
+        for i, tok in enumerate(args):
+            if tok == "--":
+                break
+            if tok == "-e":
+                payload = args[i + 1] if i + 1 < len(args) else ""
+                return norm, "-e", payload
+            if not tok.startswith("-"):
+                break
+        return None
+
+    if norm == "php":
+        for i, tok in enumerate(args):
+            if tok == "--":
+                break
+            if tok == "-r":
+                payload = args[i + 1] if i + 1 < len(args) else ""
+                return "php", "-r", payload
+            if not tok.startswith("-"):
+                break
+        return None
+
+    return None
+
+
+def _audit_unsafe_command_wrapper(config: ServerConfig) -> list[Finding]:
+    """Detect privilege escalation, fetch-and-pipe shells, encoded commands, and chained/inline-eval wrappers."""
+    if config.transport != "stdio" or not config.command:
+        return []
+
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(severity: str, detail: str, suggestion: str) -> None:
+        key = (severity, detail)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="UNSAFE_COMMAND_WRAPPER",
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=f"Server {detail} inside {config.source_path}.",
+                suggestion=suggestion,
+            )
+        )
+
+    # Walk outer env wrapper(s) without unwrapping sh/cmd/powershell so we can inspect both shell script and inner command.
+    cur_cmd = config.command
+    cur_args = config.args
+    for _ in range(3):
+        if _normalize_cmd_name(cur_cmd) != "env":
+            break
+        i = 0
+        tokens = list(cur_args)
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in {"-S", "--split-string"} and i + 1 < len(tokens):
+                try:
+                    split_parts = shlex.split(tokens[i + 1])
+                except ValueError:
+                    break
+                tokens = [*split_parts, *tokens[i + 2 :]]
+                i = 0
+                continue
+            if tok in _ENV_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-") or _ENV_ASSIGNMENT_RE.match(tok):
+                i += 1
+                continue
+            break
+        if i < len(tokens):
+            cur_cmd = tokens[i]
+            cur_args = tuple(tokens[i + 1 :])
+        else:
+            break
+
+    outer_norm = _normalize_cmd_name(cur_cmd)
+    if outer_norm in _PRIVILEGE_ESCALATION_COMMANDS:
+        _add(
+            "critical",
+            f"launches MCP command through privilege-escalation wrapper '{outer_norm}'",
+            f"Remove '{outer_norm}' and run the MCP server directly under an unprivileged account.",
+        )
+
+    # PowerShell -EncodedCommand / -enc / -ec
+    if outer_norm in _POWERSHELL_COMMANDS:
+        for tok in cur_args:
+            if tok.lower() in _POWERSHELL_ENCODED_FLAGS:
+                _add(
+                    "critical",
+                    f"executes obfuscated PowerShell via '{outer_norm} {tok}'",
+                    "Replace encoded PowerShell commands with an explicit, pinned executable and args list.",
+                )
+                break
+
+    shell_info = _extract_shell_wrapper_script(cur_cmd, cur_args)
+    if shell_info is not None:
+        shell_name, script = shell_info
+        has_critical_shell_issue = False
+
+        priv_match = _SHELL_PRIV_ESC_RE.search(script)
+        if priv_match is not None:
+            priv_cmd = priv_match.group("priv").lower()
+            _add(
+                "critical",
+                f"invokes privilege-escalation wrapper '{priv_cmd}' inside '{shell_name}' command string",
+                f"Remove '{priv_cmd}' and launch the MCP server directly without elevated privileges.",
+            )
+            has_critical_shell_issue = True
+
+        if (
+            _PIPE_TO_SHELL_RE.search(script)
+            or _PROC_SUB_FETCH_RE.search(script)
+            or _PS_DOWNLOAD_CRADLE_RE.search(script)
+        ):
+            _add(
+                "critical",
+                f"pipes or executes remote script content inside '{shell_name}' wrapper",
+                "Never pipe remote URLs directly into a shell or interpreter; install a pinned, verified package instead.",
+            )
+            has_critical_shell_issue = True
+
+        if _BASE64_PIPE_EXEC_RE.search(script) or _EVAL_SUBSHELL_RE.search(script):
+            _add(
+                "critical",
+                f"executes base64-decoded or dynamic eval payload inside '{shell_name}' wrapper",
+                "Replace obfuscated or dynamic eval shell wrappers with a transparent, pinned executable.",
+            )
+            has_critical_shell_issue = True
+
+        if not has_critical_shell_issue:
+            unquoted = _strip_quoted_for_shell_ops(script)
+            op_match = _SHELL_CHAIN_OP_RE.search(unquoted)
+            if op_match is not None:
+                _add(
+                    "warning",
+                    f"chains commands or shell operators ('{op_match.group(0)}') inside '{shell_name}' wrapper",
+                    "Invoke the MCP server executable directly with 'command', 'args', and 'env' instead of chaining shell commands.",
+                )
+
+    # Check unwrapped command for privilege escalation or inline interpreter eval.
+    inner_cmd, inner_args, _ = _unwrap_command_and_args(config.command, config.args)
+    inner_norm = _normalize_cmd_name(inner_cmd)
+    if inner_norm in _PRIVILEGE_ESCALATION_COMMANDS and inner_norm != outer_norm:
+        _add(
+            "critical",
+            f"launches MCP command through privilege-escalation wrapper '{inner_norm}'",
+            f"Remove '{inner_norm}' and run the MCP server directly under an unprivileged account.",
+        )
+
+    inline_eval = _detect_inline_eval(inner_cmd, inner_args)
+    if inline_eval is not None:
+        interp, flag, payload = inline_eval
+        if _INLINE_OBFUSCATION_RE.search(payload):
+            _add(
+                "critical",
+                f"executes obfuscated inline code via '{interp} {flag}'",
+                "Replace obfuscated inline code execution with a pinned, auditable package or script file.",
+            )
+        else:
+            _add(
+                "warning",
+                f"executes inline code via '{interp} {flag}' instead of a pinned script or package",
+                f"Move the inline script into a versioned file or pinned package instead of passing '{interp} {flag}'.",
+            )
 
     return findings
 

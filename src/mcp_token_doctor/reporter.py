@@ -78,6 +78,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "runtime", "tls"),
     ),
     (
+        "UNSAFE_COMMAND_WRAPPER",
+        "critical/warning",
+        "Stdio MCP server escalates privileges (sudo/doas/pkexec/runas), pipes remote scripts to a shell, executes encoded/obfuscated shell commands, or runs chained shell/inline-eval wrappers.",
+        ("security", "mcp", "execution", "supply-chain"),
+    ),
+    (
         "MISLEADING_TOOL_ANNOTATION",
         "critical/warning",
         "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",
