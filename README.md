@@ -77,6 +77,7 @@ See the full 20-server leaderboard, raw fixtures, CSV/JSON datasets, and one-com
 | `OVERBROAD_PATH_SCOPE` | `critical` / `warning` | Stdio MCP server CLI arguments exposing filesystem roots (`/` / `C:\`), system directories (`/etc`, `/root`, `/proc`, `/dev`, `docker.sock`), sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.kube`, `~/.claude.json`), or entire user home directories (`~`, `$HOME`, `/Users/<user>`, `/home/<user>`, `C:\Users\<user>`) (including `deno run --allow-read`/`--allow-write` and `sh -c`/`cmd /c`/`env` wrappers) |
 | `INSECURE_RUNTIME_CONFIG` | `critical` / `warning` | MCP server `env`, container `-e`, or CLI args disabling TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `GIT_SSL_NO_VERIFY=true`, `NPM_CONFIG_STRICT_SSL=false`, `deno --unsafely-ignore-certificate-errors`, `uvx --allow-insecure-host`, `curl -k`), injecting dynamic linker preloads (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`), or exposing `NODE_OPTIONS`/`node --inspect=0.0.0.0` on all network interfaces |
 | `UNSAFE_COMMAND_WRAPPER` | `critical` / `warning` | Stdio MCP server escalating privileges (`sudo`/`doas`/`pkexec`/`runas`/`gsudo`), piping remote scripts to a shell (`curl ... \| sh`, PowerShell `irm ... \| iex`), running encoded/obfuscated payloads (`powershell -EncodedCommand`, `base64 -d \| sh`, obfuscated inline `python -c`/`node -e`), or chaining shell operators (`&&`, `;`, `\|`, `$(...)`) and inline interpreter eval flags (`python -c`, `node -e`, `deno eval`) |
+| `UNTRUSTED_PACKAGE_REGISTRY` | `critical` / `warning` | Package registry/index hijacking or dependency confusion (`--registry`, `--index-url`, `--extra-index-url`, `NPM_CONFIG_REGISTRY`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`, `GOPROXY`), plaintext `http://` or raw IP-literal registries (including container `--tls-verify=false` & IP-registry images), direct remote archive/script URLs (`npx https://...`, `uvx --from https://...`, `deno run https://...`), or unpinned VCS repos (`git+https://`, `github:`) without a 40-char commit SHA |
 | `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | Contradictory MCP `ToolAnnotations` (`readOnlyHint=true` + `destructiveHint=true`), mutating/execution tools mislabeled `readOnlyHint=true` (bypassing client auto-approval prompts), or irreversible delete/drop/destroy/kill/revoke tools explicitly marked `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | Single tool schema exceeding 450 (`warning`) or 1,000 (`critical`) tokens |
 | `SCHEMA_DRIFT` | `warning` | Tool added, removed, or silently mutated relative to `--diff` baseline lockfile (also emitted into SARIF 2.1.0 for GitHub Code Scanning) |
@@ -118,7 +119,7 @@ Drop `Daemon4444/mcp-token-doctor` straight into any workflow (zero external dep
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.7
+  uses: Daemon4444/mcp-token-doctor@v0.5.8
   with:
     config: .mcp.json
     static-only: "true"
@@ -141,7 +142,7 @@ Add to `.pre-commit-config.yaml` (zero external dependencies):
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.7
+    rev: v0.5.8
     hooks:
       - id: mcp-token-doctor-static   # blocks hardcoded secrets & http:// URLs
       # - id: mcp-token-doctor-strict # also blocks unpinned npx/uvx/docker packages

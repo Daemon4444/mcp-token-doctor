@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import shlex
 from collections import defaultdict
@@ -642,6 +643,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings.extend(_audit_overbroad_path_scope(config))
     findings.extend(_audit_insecure_runtime_config(config))
     findings.extend(_audit_unsafe_command_wrapper(config))
+    findings.extend(_audit_untrusted_package_registry(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -1012,6 +1014,7 @@ _PY_VALUE_FLAGS = frozenset(
         "--python",
         "--with",
         "--with-requirements",
+        "-i",
         "--index-url",
         "--extra-index-url",
         "--index",
@@ -2643,6 +2646,465 @@ def _audit_unsafe_command_wrapper(config: ServerConfig) -> list[Finding]:
                 f"executes inline code via '{interp} {flag}' instead of a pinned script or package",
                 f"Move the inline script into a versioned file or pinned package instead of passing '{interp} {flag}'.",
             )
+
+    return findings
+
+
+_OFFICIAL_PACKAGE_REGISTRIES = frozenset(
+    {
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "jsr.io",
+        "npm.jsr.io",
+    }
+)
+_REGISTRY_ENV_VARS = frozenset(
+    {
+        "NPM_CONFIG_REGISTRY",
+        "YARN_NPM_REGISTRY_SERVER",
+        "YARN_REGISTRY",
+        "PNPM_CONFIG_REGISTRY",
+        "BUN_CONFIG_REGISTRY",
+        "PIP_INDEX_URL",
+        "PIP_FIND_LINKS",
+        "UV_INDEX_URL",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX",
+        "UV_FIND_LINKS",
+    }
+)
+_EXTRA_INDEX_ENV_VARS = frozenset({"PIP_EXTRA_INDEX_URL", "UV_EXTRA_INDEX_URL"})
+_MULTI_URL_ENV_VARS = frozenset(
+    {"PIP_EXTRA_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "PIP_FIND_LINKS", "UV_FIND_LINKS"}
+)
+_SCOPED_NPM_REGISTRY_ENV_RE = re.compile(r"^NPM_CONFIG_(?:@[^:=]+[:_]|.+_)REGISTRY$", re.IGNORECASE)
+_NAMED_INDEX_URL_RE = re.compile(r"^[A-Za-z0-9_.-]+=(https?://.+)$", re.IGNORECASE)
+_ENV_TEMPLATE_RE = re.compile(r"(?:\$\{[^}]+\}|\{env:[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)")
+_COMMIT_SHA40_FRAGMENT_RE = re.compile(r"#[0-9a-fA-F]{40}(?:$|&)")
+_COMMIT_SHA40_AT_RE = re.compile(r"@[0-9a-fA-F]{40}(?:$|#)")
+_VCS_SHORT_PREFIXES = ("github:", "gitlab:", "bitbucket:")
+_PY_REGISTRY_FLAGS = frozenset(
+    {"--index-url", "-i", "--default-index", "--index", "--find-links", "-f"}
+)
+_PY_EXTRA_INDEX_FLAGS = frozenset({"--extra-index-url"})
+_CONTAINER_TLS_VERIFY_FALSE_RE = re.compile(r"^--tls-verify=(?:false|0|no)$", re.IGNORECASE)
+
+
+def _is_ip_literal(host: str) -> bool:
+    clean = host.strip().strip("[]")
+    if not clean:
+        return False
+    try:
+        ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_loopback_host(host: str) -> bool:
+    clean = host.strip().lower().rstrip(".").strip("[]")
+    if clean in _LOCAL_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _sanitize_registry_url(raw: str) -> str:
+    """Strip credentials from a URL before including it in user-facing messages."""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    path = parsed.path or ""
+    return f"{parsed.scheme}://{netloc}{path}"
+
+
+def _classify_registry_url(
+    raw_value: str,
+    *,
+    source_label: str,
+    is_extra_index: bool = False,
+) -> tuple[str, str, str] | None:
+    cleaned = raw_value.strip().strip("'\"")
+    if not cleaned or _ENV_TEMPLATE_RE.search(cleaned):
+        return None
+    named_match = _NAMED_INDEX_URL_RE.match(cleaned)
+    if named_match:
+        cleaned = named_match.group(1)
+    if not cleaned.lower().startswith(("http://", "https://")):
+        return None
+
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    safe_url = _sanitize_registry_url(cleaned)
+
+    if scheme == "http":
+        if _is_loopback_host(host):
+            return (
+                "warning",
+                f"{source_label} points package resolution to localhost plaintext registry '{safe_url}'",
+                "Avoid committing localhost package registry overrides into shared MCP configs; use official HTTPS registries or suppress this rule for local dev.",
+            )
+        return (
+            "critical",
+            f"{source_label} points package resolution to unencrypted http:// registry '{safe_url}'",
+            "Switch to an official HTTPS package registry or enforce HTTPS on your trusted internal mirror to prevent MITM package hijacking.",
+        )
+
+    if host in _OFFICIAL_PACKAGE_REGISTRIES:
+        return None
+
+    if _is_ip_literal(host):
+        if _is_loopback_host(host):
+            return (
+                "warning",
+                f"{source_label} points package resolution to loopback IP registry '{safe_url}'",
+                "Avoid committing loopback package registry overrides into shared MCP configs.",
+            )
+        return (
+            "critical",
+            f"{source_label} points package resolution to raw IP-address registry '{safe_url}'",
+            "Use an official HTTPS package registry or a verified domain-backed internal artifact mirror instead of a raw IP registry.",
+        )
+
+    if is_extra_index:
+        return (
+            "warning",
+            f"{source_label} adds third-party extra package index '{safe_url}' (dependency confusion risk)",
+            "Avoid --extra-index-url / *_EXTRA_INDEX_URL in shared MCP configs; use an explicit scoped index or pin packages from a single trusted registry.",
+        )
+
+    return (
+        "warning",
+        f"{source_label} overrides package registry to non-official host '{safe_url}'",
+        "Verify this custom registry belongs to your organization and suppress UNTRUSTED_PACKAGE_REGISTRY@<server> in policy if intentional.",
+    )
+
+
+def _extract_container_registry_host(image: str) -> str | None:
+    if "/" not in image:
+        return None
+    first = image.split("/", 1)[0].strip()
+    if not first:
+        return None
+    if first.startswith("["):
+        end = first.find("]")
+        if end == -1:
+            return None
+        return first[1:end]
+    if ":" in first:
+        return first.split(":", 1)[0]
+    if "." in first or first.lower() == "localhost":
+        return first
+    return None
+
+
+def _audit_remote_package_spec(runner: str, spec: str) -> tuple[str, str, str] | None:
+    raw = spec.strip()
+    if not raw or _ENV_TEMPLATE_RE.search(raw):
+        return None
+
+    # Handle PEP 508 direct URL syntax: "pkg-name @ https://..." or "pkg @ git+https://..."
+    target = raw
+    if " @ " in raw:
+        _, rhs = raw.split(" @ ", 1)
+        target = rhs.strip()
+
+    lower = target.lower()
+
+    if lower.startswith(("git+http://", "git://")):
+        return (
+            "critical",
+            f"runs {runner} package from unencrypted VCS URL '{_sanitize_registry_url(target)}'",
+            "Replace unencrypted git:// or git+http:// package URLs with a pinned release from an official HTTPS registry.",
+        )
+
+    if lower.startswith(("http://", "https://")):
+        parsed = urlparse(target)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        safe_url = _sanitize_registry_url(target)
+        if lower.startswith("http://"):
+            sev = "warning" if _is_loopback_host(host) else "critical"
+            return (
+                sev,
+                f"runs {runner} package directly from plaintext HTTP URL '{safe_url}'",
+                "Install a version-pinned package from an official HTTPS registry instead of executing remote HTTP archives.",
+            )
+        if host in _OFFICIAL_PACKAGE_REGISTRIES:
+            return None
+        return (
+            "critical",
+            f"runs {runner} package directly from arbitrary remote URL '{safe_url}'",
+            "Install a version-pinned release from an official package registry instead of executing an arbitrary remote archive URL.",
+        )
+
+    if lower.startswith(("git+https://", "git+ssh://")) or lower.startswith(_VCS_SHORT_PREFIXES):
+        if _COMMIT_SHA40_FRAGMENT_RE.search(target) or _COMMIT_SHA40_AT_RE.search(target):
+            return None
+        return (
+            "warning",
+            f"runs {runner} package from mutable VCS reference '{target}' without a 40-char commit SHA",
+            "Pin to a published registry release or an immutable 40-character Git commit SHA to prevent branch/tag rug-pulls.",
+        )
+
+    return None
+
+
+def _audit_untrusted_package_registry(config: ServerConfig) -> list[Finding]:
+    """Detect package registry/index overrides, plaintext/IP registries, and direct remote package URLs."""
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(severity: str, detail: str, suggestion: str) -> None:
+        key = (severity, detail)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="UNTRUSTED_PACKAGE_REGISTRY",
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=f"Server {detail} inside {config.source_path}.",
+                suggestion=suggestion,
+            )
+        )
+
+    env_entries: list[tuple[str, str, str]] = [("env", k, v) for k, v in config.env.items()]
+
+    inner_cmd = ""
+    inner_args: tuple[str, ...] = ()
+    if config.transport == "stdio" and config.command:
+        inner_cmd, inner_args, inline_envs = _unwrap_command_and_args(config.command, config.args)
+        for k, v in inline_envs:
+            env_entries.append(("inline env", k, v))
+        for k, v in _extract_container_inline_envs(config):
+            env_entries.append(("container env", k, v))
+
+    # 1. Environment variable registry/index/proxy overrides.
+    for env_source, raw_key, raw_val in env_entries:
+        key_upper = raw_key.strip().upper()
+        val_clean = raw_val.strip()
+        if not val_clean:
+            continue
+
+        if key_upper == "GOPROXY":
+            for part in re.split(r"[,|]", val_clean):
+                token = part.strip()
+                if not token or token.lower() in {"direct", "off"}:
+                    continue
+                res = _classify_registry_url(token, source_label=f"{env_source} '{raw_key}'")
+                if res is not None:
+                    _add(*res)
+            continue
+
+        is_extra = key_upper in _EXTRA_INDEX_ENV_VARS
+        is_registry = (
+            key_upper in _REGISTRY_ENV_VARS
+            or is_extra
+            or bool(_SCOPED_NPM_REGISTRY_ENV_RE.match(raw_key.strip()))
+        )
+        if not is_registry:
+            continue
+
+        parts = re.split(r"\s+", val_clean) if key_upper in _MULTI_URL_ENV_VARS else [val_clean]
+        for part in parts:
+            res = _classify_registry_url(
+                part,
+                source_label=f"{env_source} '{raw_key}'",
+                is_extra_index=is_extra,
+            )
+            if res is not None:
+                _add(*res)
+
+    if config.transport != "stdio" or not config.command:
+        return findings
+
+    cmd = _normalize_cmd_name(inner_cmd)
+    runner_label: str | None = None
+    runner_kind: str | None = None
+    runner_args: tuple[str, ...] = ()
+
+    if cmd in {"npx", "pnpx", "bunx"}:
+        runner_label, runner_kind, runner_args = cmd, "js", inner_args
+    elif cmd == "npm" and inner_args[:1] == ("exec",):
+        runner_label, runner_kind, runner_args = "npm exec", "js", inner_args[1:]
+    elif cmd == "pnpm" and inner_args[:1] == ("dlx",):
+        runner_label, runner_kind, runner_args = "pnpm dlx", "js", inner_args[1:]
+    elif cmd == "yarn" and inner_args[:1] == ("dlx",):
+        runner_label, runner_kind, runner_args = "yarn dlx", "js", inner_args[1:]
+    elif cmd == "bun" and inner_args[:1] == ("x",):
+        runner_label, runner_kind, runner_args = "bun x", "js", inner_args[1:]
+    elif cmd == "uvx":
+        runner_label, runner_kind, runner_args = "uvx", "py", inner_args
+    elif cmd == "uv" and inner_args[:2] == ("tool", "run"):
+        runner_label, runner_kind, runner_args = "uv tool run", "py", inner_args[2:]
+    elif cmd == "uv" and inner_args[:1] == ("run",):
+        runner_label, runner_kind, runner_args = "uv run", "py_run", inner_args[1:]
+    elif cmd == "pipx" and inner_args[:1] == ("run",):
+        runner_label, runner_kind, runner_args = "pipx run", "py", inner_args[1:]
+    elif cmd in {"pip", "pip3"}:
+        runner_label, runner_kind, runner_args = cmd, "py_flags_only", inner_args
+    elif cmd == "deno" and inner_args[:1] == ("run",):
+        runner_label, runner_kind, runner_args = "deno run", "deno", inner_args[1:]
+
+    # 2. CLI registry flags & remote package specs on JS/Python/Deno runners.
+    if runner_kind == "js" and runner_label is not None:
+        i = 0
+        while i < len(runner_args):
+            arg = runner_args[i]
+            if arg == "--":
+                break
+            if arg == "--registry" and i + 1 < len(runner_args):
+                res = _classify_registry_url(
+                    runner_args[i + 1], source_label=f"'{runner_label} --registry'"
+                )
+                if res is not None:
+                    _add(*res)
+                i += 2
+                continue
+            if arg.startswith("--registry="):
+                res = _classify_registry_url(
+                    arg.split("=", 1)[1], source_label=f"'{runner_label} --registry'"
+                )
+                if res is not None:
+                    _add(*res)
+                i += 1
+                continue
+            i += 1
+
+        for pkg in _extract_js_packages(runner_args):
+            res = _audit_remote_package_spec(runner_label, pkg)
+            if res is not None:
+                _add(*res)
+
+    elif runner_kind in {"py", "py_run", "py_flags_only"} and runner_label is not None:
+        i = 0
+        while i < len(runner_args):
+            arg = runner_args[i]
+            if arg == "--":
+                break
+            if arg in _PY_REGISTRY_FLAGS or arg in _PY_EXTRA_INDEX_FLAGS:
+                if i + 1 < len(runner_args):
+                    res = _classify_registry_url(
+                        runner_args[i + 1],
+                        source_label=f"'{runner_label} {arg}'",
+                        is_extra_index=arg in _PY_EXTRA_INDEX_FLAGS,
+                    )
+                    if res is not None:
+                        _add(*res)
+                i += 2
+                continue
+            matched_eq = False
+            for flag in (*_PY_REGISTRY_FLAGS, *_PY_EXTRA_INDEX_FLAGS):
+                if flag.startswith("--") and arg.startswith(f"{flag}="):
+                    res = _classify_registry_url(
+                        arg.split("=", 1)[1],
+                        source_label=f"'{runner_label} {flag}'",
+                        is_extra_index=flag in _PY_EXTRA_INDEX_FLAGS,
+                    )
+                    if res is not None:
+                        _add(*res)
+                    matched_eq = True
+                    break
+            if matched_eq:
+                i += 1
+                continue
+            i += 1
+
+        if runner_kind in {"py", "py_run"}:
+            pkgs = _extract_py_packages(runner_args, include_positional=(runner_kind == "py"))
+            for pkg in pkgs:
+                res = _audit_remote_package_spec(runner_label, pkg)
+                if res is not None:
+                    _add(*res)
+
+    elif runner_kind == "deno" and runner_label is not None:
+        spec = _extract_deno_spec(runner_args)
+        if spec and not _ENV_TEMPLATE_RE.search(spec):
+            lower = spec.lower()
+            if lower.startswith(("http://", "https://")):
+                parsed = urlparse(spec)
+                host = (parsed.hostname or "").lower().rstrip(".")
+                safe_url = _sanitize_registry_url(spec)
+                if lower.startswith("http://"):
+                    sev = "warning" if _is_loopback_host(host) else "critical"
+                    _add(
+                        sev,
+                        f"executes remote Deno script over plaintext HTTP '{safe_url}'",
+                        "Use a version-pinned jsr:/npm: package or local vendored script over HTTPS instead of plaintext HTTP.",
+                    )
+                else:
+                    _add(
+                        "warning",
+                        f"executes remote Deno script directly from URL '{safe_url}'",
+                        "Prefer a version-pinned jsr:/npm: package or commit a verified lockfile instead of executing a remote URL directly.",
+                    )
+
+    # 3. Container registry TLS bypass & raw IP-literal registries.
+    container_run = _extract_container_run_args(config)
+    if container_run is not None:
+        runner_cmd, run_args = container_run
+        i = 0
+        while i < len(run_args):
+            tok = run_args[i]
+            if tok == "--":
+                break
+            if _CONTAINER_TLS_VERIFY_FALSE_RE.match(tok):
+                _add(
+                    "critical",
+                    f"disables container registry TLS verification via '{runner_cmd} run {tok}'",
+                    "Remove '--tls-verify=false' and configure trusted CA certificates for your container registry.",
+                )
+                i += 1
+                continue
+            if (
+                tok == "--tls-verify"
+                and i + 1 < len(run_args)
+                and run_args[i + 1].strip().lower()
+                in {
+                    "false",
+                    "0",
+                    "no",
+                }
+            ):
+                _add(
+                    "critical",
+                    f"disables container registry TLS verification via '{runner_cmd} run --tls-verify {run_args[i + 1]}'",
+                    "Remove '--tls-verify false' and configure trusted CA certificates for your container registry.",
+                )
+                i += 2
+                continue
+            i += 1
+
+        image = _extract_docker_image(run_args)
+        if image and not _ENV_TEMPLATE_RE.search(image):
+            reg_host = _extract_container_registry_host(image)
+            if reg_host and _is_ip_literal(reg_host):
+                if _is_loopback_host(reg_host):
+                    _add(
+                        "warning",
+                        f"pulls {runner_cmd} image '{image}' from loopback IP registry '{reg_host}'",
+                        "Use a digest-pinned image from a verified container registry instead of a loopback IP registry in shared configs.",
+                    )
+                else:
+                    _add(
+                        "critical",
+                        f"pulls {runner_cmd} image '{image}' from raw IP-address registry '{reg_host}'",
+                        "Use a digest-pinned image from a trusted domain-backed container registry instead of a raw IP address.",
+                    )
 
     return findings
 

@@ -84,6 +84,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "execution", "supply-chain"),
     ),
     (
+        "UNTRUSTED_PACKAGE_REGISTRY",
+        "critical/warning",
+        "MCP server overrides package registries/indexes, uses plaintext HTTP or IP-literal registries, or runs packages/scripts from arbitrary remote URLs or unpinned VCS repos.",
+        ("security", "mcp", "supply-chain", "registry"),
+    ),
+    (
         "MISLEADING_TOOL_ANNOTATION",
         "critical/warning",
         "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",
