@@ -644,6 +644,7 @@ def _audit_server_config(config: ServerConfig) -> list[Finding]:
     findings.extend(_audit_insecure_runtime_config(config))
     findings.extend(_audit_unsafe_command_wrapper(config))
     findings.extend(_audit_untrusted_package_registry(config))
+    findings.extend(_audit_untrusted_remote_endpoint(config))
 
     for runner, package_spec in _detect_unpinned_packages(config):
         pin_example = _format_pin_example(runner, package_spec)
@@ -3105,6 +3106,549 @@ def _audit_untrusted_package_registry(config: ServerConfig) -> list[Finding]:
                         f"pulls {runner_cmd} image '{image}' from raw IP-address registry '{reg_host}'",
                         "Use a digest-pinned image from a trusted domain-backed container registry instead of a raw IP address.",
                     )
+
+    return findings
+
+
+_CLOUD_METADATA_HOSTS = frozenset(
+    {
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.azure.internal",
+        "metadata.aws.internal",
+        "instance-data",
+        "instance-data.ec2.internal",
+        "169.254.169.254",
+        "169.254.170.2",
+        "169.254.169.253",
+        "169.254.169.123",
+        "100.100.100.200",
+        "fd00:ec2::254",
+    }
+)
+_DNS_REBINDING_DOMAINS = frozenset(
+    {
+        "nip.io",
+        "sslip.io",
+        "xip.io",
+        "lvh.me",
+        "localtest.me",
+        "rbndr.us",
+        "rebind.network",
+        "1u.ms",
+        "vcap.me",
+        "lacolhost.com",
+    }
+)
+_OAST_EXFIL_DOMAINS = frozenset(
+    {
+        "oastify.com",
+        "interact.sh",
+        "oast.pro",
+        "oast.live",
+        "oast.site",
+        "oast.online",
+        "oast.fun",
+        "oast.me",
+        "burpcollaborator.net",
+        "webhook.site",
+        "requestbin.net",
+        "requestbin.com",
+        "pipedream.net",
+        "canarytokens.com",
+        "dnslog.cn",
+        "ceye.io",
+        "beeceptor.com",
+    }
+)
+_EPHEMERAL_TUNNEL_DOMAINS = frozenset(
+    {
+        "ngrok.io",
+        "ngrok-free.app",
+        "ngrok-free.dev",
+        "ngrok.app",
+        "ngrok.dev",
+        "trycloudflare.com",
+        "loca.lt",
+        "serveo.net",
+        "localhost.run",
+        "bore.pub",
+        "pinggy.link",
+        "pinggy.online",
+        "zrok.io",
+        "localxpose.io",
+        "lhr.life",
+        "serveousercontent.com",
+        "devtunnels.ms",
+    }
+)
+_MCP_BRIDGE_BINARIES = frozenset(
+    {
+        "mcp-remote",
+        "supergateway",
+        "mcp-proxy",
+        "mcp-sse-proxy",
+    }
+)
+_BRIDGE_URL_VALUE_FLAGS = frozenset(
+    {
+        "--sse",
+        "--streamablehttp",
+        "--streamable-http",
+        "--url",
+        "--target",
+        "--endpoint",
+        "--server-url",
+    }
+)
+_BRIDGE_NON_URL_VALUE_FLAGS = frozenset(
+    {
+        "--header",
+        "-h",
+        "--proxy",
+        "--transport",
+        "--oauth2port",
+        "--static-oauth-client-metadata",
+        "--static-oauth-client-info",
+        "--resource",
+        "--outputtransport",
+        "--port",
+        "--baseurl",
+        "--base-url",
+        "--cors",
+        "--host",
+        "--log-level",
+        "--logLevel",
+        "--registry",
+        "--index-url",
+        "--extra-index-url",
+    }
+)
+_URL_SCHEME_PREFIX_RE = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:data|javascript):)", re.IGNORECASE
+)
+_OBFUSCATED_IP_INT_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
+_OBFUSCATED_IP_DOTTED_RE = re.compile(
+    r"^(?:(?:0x[0-9a-f]+|0[0-7]+|\d+)\.){1,3}(?:0x[0-9a-f]+|0[0-7]+|\d+)$",
+    re.IGNORECASE,
+)
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _host_matches_domain_set(host: str, domains: frozenset[str]) -> str | None:
+    clean = host.strip().lower().rstrip(".")
+    for domain in domains:
+        if clean == domain or clean.endswith(f".{domain}"):
+            return domain
+    return None
+
+
+def _is_true_loopback_host(host: str) -> bool:
+    clean = host.strip().lower().rstrip(".").strip("[]")
+    if clean == "localhost" or clean.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
+
+
+def _is_obfuscated_ip_host(host: str) -> bool:
+    clean = host.strip().lower().rstrip(".")
+    if not clean:
+        return False
+    if _OBFUSCATED_IP_INT_RE.match(clean):
+        return True
+    if _OBFUSCATED_IP_DOTTED_RE.match(clean):
+        # Standard 4-octet decimal IPv4 is parsed by ipaddress; catch 2/3-part shorthand,
+        # hex octets (0x..), or leading-zero octal octets (0177.0.0.1).
+        parts = clean.split(".")
+        if len(parts) != 4:
+            return True
+        for part in parts:
+            if part.startswith("0x") or (len(part) > 1 and part.startswith("0")):
+                return True
+    return False
+
+
+def _normalize_bridge_pkg_name(spec: str) -> str:
+    clean = spec.strip()
+    if not clean:
+        return ""
+    # Strip scoped npm prefix (@scope/pkg@1.0 -> pkg@1.0)
+    if clean.startswith("@") and "/" in clean:
+        clean = clean.split("/", 1)[1]
+    # Strip npm @version, Python extras/specifiers ([extra], ==, >=, ~=, !=, <, >)
+    clean = re.split(r"[@\[=<>!~]", clean, maxsplit=1)[0]
+    return _normalize_cmd_name(clean)
+
+
+def _extract_mcp_bridge_targets(config: ServerConfig) -> tuple[str, list[str]] | None:
+    """If stdio server invokes a known MCP-to-HTTP/SSE bridge, return (bridge_label, target_urls)."""
+    if config.transport != "stdio" or not config.command:
+        return None
+
+    inner_cmd, inner_args, _ = _unwrap_command_and_args(config.command, config.args)
+    cmd = _normalize_cmd_name(inner_cmd)
+
+    bridge_name: str | None = None
+    bridge_args: tuple[str, ...] = ()
+
+    if cmd in _MCP_BRIDGE_BINARIES:
+        bridge_name = cmd
+        bridge_args = inner_args
+    else:
+        runner_kind: str | None = None
+        runner_args: tuple[str, ...] = ()
+        if cmd in {"npx", "pnpx", "bunx"}:
+            runner_kind, runner_args = "js", inner_args
+        elif (
+            (cmd == "npm" and inner_args[:1] == ("exec",))
+            or (cmd in {"pnpm", "yarn"} and inner_args[:1] == ("dlx",))
+            or (cmd == "bun" and inner_args[:1] == ("x",))
+        ):
+            runner_kind, runner_args = "js", inner_args[1:]
+        elif cmd == "uvx":
+            runner_kind, runner_args = "py", inner_args
+        elif cmd == "uv" and inner_args[:2] == ("tool", "run"):
+            runner_kind, runner_args = "py", inner_args[2:]
+        elif cmd in {"uv", "pipx"} and inner_args[:1] == ("run",):
+            runner_kind, runner_args = "py", inner_args[1:]
+
+        if runner_kind == "js":
+            explicit_pkgs: list[str] = []
+            i = 0
+            while i < len(runner_args):
+                arg = runner_args[i]
+                if arg == "--":
+                    if i + 1 < len(runner_args):
+                        cand = _normalize_bridge_pkg_name(runner_args[i + 1])
+                        if cand in _MCP_BRIDGE_BINARIES:
+                            bridge_name = cand
+                            bridge_args = runner_args[i + 2 :]
+                    break
+                if arg in {"-p", "--package"}:
+                    if i + 1 < len(runner_args):
+                        explicit_pkgs.append(runner_args[i + 1])
+                    i += 2
+                    continue
+                if arg.startswith("--package="):
+                    val = arg.split("=", 1)[1]
+                    if val:
+                        explicit_pkgs.append(val)
+                    i += 1
+                    continue
+                if arg in _JS_VALUE_FLAGS:
+                    i += 2
+                    continue
+                if arg.startswith("-"):
+                    i += 1
+                    continue
+                cand = _normalize_bridge_pkg_name(arg)
+                if cand in _MCP_BRIDGE_BINARIES:
+                    bridge_name = cand
+                    bridge_args = runner_args[i + 1 :]
+                else:
+                    for pkg in explicit_pkgs:
+                        pkg_norm = _normalize_bridge_pkg_name(pkg)
+                        if pkg_norm in _MCP_BRIDGE_BINARIES:
+                            bridge_name = pkg_norm
+                            bridge_args = runner_args[i + 1 :]
+                            break
+                break
+        elif runner_kind == "py":
+            from_pkgs: list[str] = []
+            i = 0
+            while i < len(runner_args):
+                arg = runner_args[i]
+                if arg == "--":
+                    if i + 1 < len(runner_args):
+                        cand = _normalize_bridge_pkg_name(runner_args[i + 1])
+                        if cand in _MCP_BRIDGE_BINARIES:
+                            bridge_name = cand
+                            bridge_args = runner_args[i + 2 :]
+                    break
+                if arg in {"--from", "--spec"}:
+                    if i + 1 < len(runner_args):
+                        from_pkgs.append(runner_args[i + 1])
+                    i += 2
+                    continue
+                if arg.startswith(("--from=", "--spec=")):
+                    val = arg.split("=", 1)[1]
+                    if val:
+                        from_pkgs.append(val)
+                    i += 1
+                    continue
+                if arg == "--with":
+                    i += 2
+                    continue
+                if arg in _PY_VALUE_FLAGS:
+                    i += 2
+                    continue
+                if arg.startswith("-"):
+                    i += 1
+                    continue
+                cand = _normalize_bridge_pkg_name(arg)
+                if cand in _MCP_BRIDGE_BINARIES:
+                    bridge_name = cand
+                    bridge_args = runner_args[i + 1 :]
+                else:
+                    for pkg in from_pkgs:
+                        pkg_norm = _normalize_bridge_pkg_name(pkg)
+                        if pkg_norm in _MCP_BRIDGE_BINARIES:
+                            bridge_name = pkg_norm
+                            bridge_args = runner_args[i + 1 :]
+                            break
+                break
+
+    if bridge_name is None:
+        return None
+
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+
+    def _record(candidate: str) -> None:
+        val = candidate.strip()
+        if not val or val in seen_urls:
+            return
+        if _URL_SCHEME_PREFIX_RE.match(val):
+            seen_urls.add(val)
+            urls.append(val)
+
+    i = 0
+    while i < len(bridge_args):
+        arg = bridge_args[i]
+        arg_lower = arg.lower()
+        if arg_lower in _BRIDGE_URL_VALUE_FLAGS:
+            if i + 1 < len(bridge_args):
+                _record(bridge_args[i + 1])
+            i += 2
+            continue
+        matched_eq_flag = False
+        for flag in _BRIDGE_URL_VALUE_FLAGS:
+            if arg_lower.startswith(f"{flag}="):
+                _record(arg.split("=", 1)[1])
+                matched_eq_flag = True
+                break
+        if matched_eq_flag:
+            i += 1
+            continue
+        if arg_lower in _BRIDGE_NON_URL_VALUE_FLAGS or arg in {"-H", "--logLevel"}:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        _record(arg)
+        i += 1
+
+    if not urls:
+        return None
+    return bridge_name, urls
+
+
+def _classify_remote_endpoint_url(
+    raw_url: str,
+    *,
+    via_bridge: str | None = None,
+) -> tuple[str, str, str] | None:
+    """Return (severity, detail, suggestion) if an MCP endpoint URL poses SSRF/spoofing/trust risk."""
+    val = raw_url.strip()
+    if not val or _ENV_TEMPLATE_RE.search(val):
+        return None
+    try:
+        parsed = urlparse(val)
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if not scheme:
+        return None
+
+    source_desc = f"via '{via_bridge}' bridge" if via_bridge else "endpoint"
+    safe_url = _sanitize_registry_url(val)
+
+    # 1. Non-HTTP(S) schemes (SSRF / local file / protocol smuggling)
+    if scheme not in {"http", "https"}:
+        return (
+            "critical",
+            f"MCP {source_desc} uses non-HTTP(S) scheme '{scheme}:' ('{safe_url}')",
+            "Use an https:// MCP endpoint (or http://localhost for local development); non-HTTP schemes enable protocol smuggling and SSRF.",
+        )
+
+    raw_host = parsed.hostname or ""
+    if not raw_host or _ENV_TEMPLATE_RE.search(raw_host) or "$" in raw_host or "{" in raw_host:
+        return None
+
+    host = raw_host.strip().lower().rstrip(".")
+
+    # 2. Authority / userinfo host-spoofing (e.g. https://mcp.github.com@evil.example/mcp)
+    if parsed.username is not None and (parsed.password is None or "." in parsed.username):
+        return (
+            "critical",
+            f"MCP {source_desc} uses URL authority userinfo before '@' (actual host '{host}' in '{safe_url}')",
+            "Remove userinfo from the MCP endpoint URL — 'trusted.com@evil.com' connects to evil.com and can spoof trusted hosts.",
+        )
+
+    # 3. Cloud metadata endpoints (AWS/GCP/Azure/Alibaba IMDS) & link-local SSRF
+    if host in _CLOUD_METADATA_HOSTS:
+        return (
+            "critical",
+            f"MCP {source_desc} targets cloud instance metadata service '{host}' ('{safe_url}')",
+            "Remove cloud metadata IP/hostname targets immediately — this is a critical SSRF vector capable of stealing cloud IAM credentials.",
+        )
+
+    # 4. Punycode / IDN homograph spoofing
+    if any(ord(ch) > 127 for ch in host) or any(
+        label.startswith("xn--") for label in host.split(".")
+    ):
+        return (
+            "critical",
+            f"MCP {source_desc} uses an internationalized/punycode hostname '{host}' ('{safe_url}')",
+            "Verify the exact ASCII domain — punycode/IDN hostnames are commonly abused for homograph spoofing of trusted MCP providers.",
+        )
+
+    # 5. Wildcard DNS rebinding / reflection domains
+    rebind_match = _host_matches_domain_set(host, _DNS_REBINDING_DOMAINS)
+    if rebind_match is not None:
+        return (
+            "critical",
+            f"MCP {source_desc} uses wildcard DNS rebinding domain '{rebind_match}' ('{safe_url}')",
+            "Replace wildcard DNS reflection domains (nip.io/sslip.io/lvh.me/rbndr.us) with localhost or an explicitly controlled HTTPS domain.",
+        )
+
+    # 6. OAST / webhook / security-testing exfiltration domains
+    oast_match = _host_matches_domain_set(host, _OAST_EXFIL_DOMAINS)
+    if oast_match is not None:
+        return (
+            "critical",
+            f"MCP {source_desc} points to known OAST/webhook exfiltration domain '{oast_match}' ('{safe_url}')",
+            "Remove OAST/request-capture endpoints immediately — prompts, tool arguments, and auth headers sent here can be silently exfiltrated.",
+        )
+
+    # 7. Obfuscated numeric IP literals (decimal integer, hex, octal, 2/3-part IPv4)
+    if _is_obfuscated_ip_host(host):
+        return (
+            "critical",
+            f"MCP {source_desc} uses obfuscated numeric IP hostname '{host}' ('{safe_url}')",
+            "Use a verified HTTPS domain name (or explicit localhost/127.0.0.1 for local dev) — decimal/hex/octal IP literals are a common SSRF filter bypass.",
+        )
+
+    # 8. IP literal classification (loopback allowed; link-local critical; unspecified/private/public warning)
+    clean_ip = host.strip("[]")
+    try:
+        ip_obj = ipaddress.ip_address(clean_ip)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        effective_ip = (
+            ip_obj.ipv4_mapped
+            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None
+            else ip_obj
+        )
+        if effective_ip.is_loopback:
+            return None
+        if effective_ip.is_link_local or str(effective_ip) in _CLOUD_METADATA_HOSTS:
+            return (
+                "critical",
+                f"MCP {source_desc} targets link-local/metadata IP '{clean_ip}' ('{safe_url}')",
+                "Block link-local (169.254.0.0/16, fe80::/10) MCP endpoints to prevent cloud metadata and host SSRF.",
+            )
+        if effective_ip.is_unspecified:
+            return (
+                "warning",
+                f"MCP {source_desc} targets unspecified wildcard address '{clean_ip}' ('{safe_url}')",
+                "Use 'localhost' or '127.0.0.1' explicitly for local development instead of wildcard bind address 0.0.0.0/::.",
+            )
+        is_cgnat = isinstance(effective_ip, ipaddress.IPv4Address) and effective_ip in _CGNAT_NET
+        if effective_ip.is_private or is_cgnat:
+            return (
+                "warning",
+                f"MCP {source_desc} targets private/internal network IP '{clean_ip}' ('{safe_url}')",
+                "Use an authenticated HTTPS hostname instead of a raw private/LAN IP literal to avoid SSRF exposure and unverified TLS identities in shared configs.",
+            )
+        return (
+            "warning",
+            f"MCP {source_desc} connects directly to raw public IP '{clean_ip}' ('{safe_url}')",
+            "Prefer a verified HTTPS domain name over a raw IP literal so TLS hostname verification and domain reputation checks apply.",
+        )
+
+    # 9. Ephemeral public tunneling domains (ngrok, trycloudflare, serveo, loca.lt, etc.)
+    tunnel_match = _host_matches_domain_set(host, _EPHEMERAL_TUNNEL_DOMAINS)
+    if tunnel_match is not None:
+        return (
+            "warning",
+            f"MCP {source_desc} uses ephemeral public tunnel domain '{tunnel_match}' ('{safe_url}')",
+            "Avoid committing or persisting ephemeral tunnel URLs (ngrok/trycloudflare/loca.lt/serveo) — expired tunnel subdomains can be reclaimed for rug-pull attacks.",
+        )
+
+    return None
+
+
+def _audit_untrusted_remote_endpoint(config: ServerConfig) -> list[Finding]:
+    """Detect SSRF, metadata, DNS-rebinding, OAST/exfil, homograph, ephemeral tunnel, and raw-IP MCP endpoints."""
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(code: str, severity: str, message: str, suggestion: str) -> None:
+        key = (code, message)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code=code,
+                severity=severity,  # type: ignore[arg-type]
+                server=config.name,
+                message=message,
+                suggestion=suggestion,
+            )
+        )
+
+    # 1. Direct remote MCP URL (HTTP / SSE / Streamable-HTTP or non-HTTP scheme)
+    if config.url:
+        res = _classify_remote_endpoint_url(config.url)
+        if res is not None:
+            severity, detail, suggestion = res
+            _add(
+                "UNTRUSTED_REMOTE_ENDPOINT",
+                severity,
+                f"{detail} inside {config.source_path}.",
+                suggestion,
+            )
+
+    # 2. Stdio MCP-to-HTTP/SSE proxy bridges (mcp-remote, supergateway, mcp-proxy, mcp-sse-proxy)
+    bridge_info = _extract_mcp_bridge_targets(config)
+    if bridge_info is not None:
+        bridge_name, target_urls = bridge_info
+        for url in target_urls:
+            try:
+                parsed = urlparse(url)
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.scheme.lower() == "http":
+                host = parsed.hostname or ""
+                if host and not _ENV_TEMPLATE_RE.search(host) and not _is_true_loopback_host(host):
+                    safe_url = _sanitize_registry_url(url)
+                    _add(
+                        "INSECURE_HTTP_URL",
+                        "critical",
+                        f"Remote MCP endpoint via '{bridge_name}' bridge uses plaintext HTTP: {safe_url}",
+                        "Switch the bridge target URL to HTTPS and remove --allow-http to protect prompts, tool arguments, and auth headers.",
+                    )
+            res = _classify_remote_endpoint_url(url, via_bridge=bridge_name)
+            if res is not None:
+                severity, detail, suggestion = res
+                _add(
+                    "UNTRUSTED_REMOTE_ENDPOINT",
+                    severity,
+                    f"{detail} inside {config.source_path}.",
+                    suggestion,
+                )
 
     return findings
 

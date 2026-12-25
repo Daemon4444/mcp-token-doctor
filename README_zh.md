@@ -75,6 +75,7 @@ uvx --from git+https://github.com/Daemon4444/mcp-token-doctor mcp-token-doctor -
 | `INSECURE_RUNTIME_CONFIG` | `critical` / `warning` | MCP Server 的 `env`、容器 `-e` 或启动参数关闭 TLS 证书校验（`NODE_TLS_REJECT_UNAUTHORIZED=0`、`PYTHONHTTPSVERIFY=0`、`GIT_SSL_NO_VERIFY=true`、`NPM_CONFIG_STRICT_SSL=false`、`deno --unsafely-ignore-certificate-errors`、`uvx --allow-insecure-host`、`curl -k`）、注入动态链接库劫持变量（`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`），或在 `NODE_OPTIONS`/`node` 参数中将调试器暴露到全网卡（`--inspect=0.0.0.0`） |
 | `UNSAFE_COMMAND_WRAPPER` | `critical` / `warning` | 本地 Stdio MCP Server 使用提权包装（`sudo`/`doas`/`pkexec`/`runas`/`gsudo`）、远程脚本管道执行（`curl ... \| sh`、PowerShell `irm ... \| iex`）、编码/混淆执行（`powershell -EncodedCommand`、`base64 -d \| sh`、混淆内联 `python -c`/`node -e`），或串联 Shell 运算符（`&&`、`;`、`\|`、`$(...)`）与内联解释器求值（`python -c`、`node -e`、`deno eval`） |
 | `UNTRUSTED_PACKAGE_REGISTRY` | `critical` / `warning` | 包源劫持与依赖混淆（`--registry`、`--index-url`、`--extra-index-url`、`NPM_CONFIG_REGISTRY`、`PIP_EXTRA_INDEX_URL`、`UV_INDEX_URL`、`GOPROXY`）、明文 `http://` 或裸 IP 包源（含容器 `--tls-verify=false` 与裸 IP 镜像源）、直接执行远程压缩包/脚本 URL（`npx https://...`、`uvx --from https://...`、`deno run https://...`），或未锁 40 位 Commit SHA 的可变 Git VCS 仓库（`git+https://`、`github:`） |
+| `UNTRUSTED_REMOTE_ENDPOINT` | `critical` / `warning` | 远程 MCP URL 及 Stdio 代理桥接（`mcp-remote`、`supergateway`、`mcp-proxy`）指向云元数据/链路本地 SSRF 目标（`169.254.169.254`、`metadata.google.internal`、`fd00:ec2::254`、`::ffff:169.254.169.254`）、OAST/Webhook 外传域名（`oastify.com`、`interact.sh`、`webhook.site`）、通配符 DNS 重绑定域名（`nip.io`、`sslip.io`、`lvh.me`）、Punycode/IDN 仿冒或 `trusted.com@evil.com` 权威欺骗、非 HTTP(S) 协议（`file://`、`gopher://`）、混淆数字 IP、临时公网隧道（`ngrok`、`trycloudflare.com`、`loca.lt`、`serveo.net`）或非回环裸 IP（同时对 Stdio 桥接明文 `http://` 报告 `INSECURE_HTTP_URL`） |
 | `MISLEADING_TOOL_ANNOTATION` | `critical` / `warning` | MCP `ToolAnnotations` 自相矛盾（`readOnlyHint=true` 且 `destructiveHint=true`）、写/删/命令执行类工具伪标 `readOnlyHint=true`（绕过客户端自动审批拦截），或不可逆删除/销毁类工具显式标为 `destructiveHint=false` |
 | `BLOAT_TOOL_TOKENS` | `critical` / `warning` | 单个工具 Schema 超过 450 / 1,000 tokens |
 | `SCHEMA_DRIFT` | `warning` | 相对 `--diff` 锁文件基线出现工具增删或定义哈希变更（自动写入 SARIF 2.1.0 供 GitHub Code Scanning 告警） |
@@ -116,7 +117,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 
 ```yaml
 - name: Audit MCP configs & upload SARIF
-  uses: Daemon4444/mcp-token-doctor@v0.5.8
+  uses: Daemon4444/mcp-token-doctor@v0.5.9
   with:
     config: .mcp.json
     static-only: "true"
@@ -137,7 +138,7 @@ CLI 显式参数始终覆盖标量策略默认值，并与列表项（`ignore_ru
 ```yaml
 repos:
   - repo: https://github.com/Daemon4444/mcp-token-doctor
-    rev: v0.5.8
+    rev: v0.5.9
     hooks:
       - id: mcp-token-doctor-static   # 拦截明文密钥与不安全 http:// URL
       # - id: mcp-token-doctor-strict # 额外拦截未锁版本 npx/uvx/docker 包

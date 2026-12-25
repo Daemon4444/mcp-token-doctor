@@ -90,6 +90,12 @@ RULE_CATALOG: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("security", "mcp", "supply-chain", "registry"),
     ),
     (
+        "UNTRUSTED_REMOTE_ENDPOINT",
+        "critical/warning",
+        "Remote MCP URL or stdio proxy bridge (mcp-remote/supergateway/mcp-proxy) targets cloud metadata/link-local SSRF IPs, OAST/webhook exfil domains, wildcard DNS rebinding domains, IDN/punycode or userinfo-spoofed hosts, non-HTTP(S) schemes, ephemeral public tunnels, or raw non-loopback IP literals.",
+        ("security", "mcp", "ssrf", "network"),
+    ),
+    (
         "MISLEADING_TOOL_ANNOTATION",
         "critical/warning",
         "MCP tool annotations contradict each other or mislabel a mutating/destructive tool as read-only or non-destructive.",
